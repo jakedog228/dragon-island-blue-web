@@ -396,13 +396,13 @@ describe("TurnOrderDisplay battle-scene lifecycle", () => {
 
     // ...and the real health event applies immediately.
     h.display.syncLivingHp("gnoll");
-    expect(h.hpRatioOf("gnoll")).toBe(0.3);
+    expect(h.hpRatioOf("gnoll")).toBe(Math.fround(0.3)); // binary32, as the native bar stores it
 
     // A later callback must not rewind it either.
     h.setOrder(["snowCub", "fireCub", "gnoll"]);
     void h.display.notifyBattleTimePassed();
     await advance(h.ticker, frames(1600));
-    expect(h.hpRatioOf("gnoll")).toBe(0.3);
+    expect(h.hpRatioOf("gnoll")).toBe(Math.fround(0.3)); // binary32, as the native bar stores it
 
     h.display.destroy({ children: true });
   });

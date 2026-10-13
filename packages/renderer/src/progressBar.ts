@@ -105,10 +105,10 @@ export class ProgressBar extends Container {
 
     this.horizontal = opts.horizontal ?? true;
     this.backwards = opts.textureRevalBackwards ?? false;
-    this.max = opts.max ?? 100;
+    this.max = Math.fround(opts.max ?? 100);
     this.barOffset = opts.barOffset ?? { x: 0, y: 0 };
     this.makeLabel = opts.makeLabel;
-    this.barGrowSpeed = opts.barGrowSpeed ?? BAR_GROW_SPEED;
+    this.barGrowSpeed = Math.fround(opts.barGrowSpeed ?? BAR_GROW_SPEED);
 
 
 
@@ -221,14 +221,14 @@ export class ProgressBar extends Container {
 
   /** Target fill fraction (0..1) that `update()` eases `currentPercent` toward. */
   setRatio(r: number): void {
-    this.targetRatio = r;
+    this.targetRatio = Math.fround(r);
   }
 
   /** Label denominator (also feeds the eased-numerator recompute on the next `update()`).
    *  Refreshes the label immediately so the denominator is never stale while the eased percent
    *  happens to be at rest (no pending `update()` step to trigger the rebuild). */
   setMax(max: number): void {
-    this.max = max;
+    this.max = Math.fround(max);
     if (this.labelNode) this.refreshLabel();
   }
 

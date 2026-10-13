@@ -24,7 +24,7 @@ import { setOwnedTexture } from "@dib/renderer";
 
 
 import { Container, Graphics, Rectangle, Sprite, Text, Texture, type Ticker } from "pixi.js";
-import { pointSprite, makeTtfLabel, ProgressBar, hpTint } from "@dib/renderer";
+import { pointSprite, makeTtfLabel, ProgressBar, barRatio, hpTint } from "@dib/renderer";
 import { tween, easeElasticInOut, easeElasticOut, easeExponentialInOut, easeSineInOut, evenlyShakenOffset } from "../tween.js";
 import {
   ENEMY_SLOT_WIDTH,
@@ -287,7 +287,7 @@ export class EnemyMonsterDisplay extends Container {
 
 
   setHp(hp: number): void {
-    this.hpBar.setRatio(Math.max(0, hp / this.maxHp));
+    this.hpBar.setRatio(Math.max(0, barRatio(hp, this.maxHp)));
     this.hpBar.setTint(hpTint(hp, this.maxHp));
   }
 

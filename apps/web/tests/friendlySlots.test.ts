@@ -131,18 +131,18 @@ describe("summon slot constants (soulstones.md §10.11)", () => {
 // FriendlyMonsterDisplay is the first (and, per the doc, only) consumer that actually renders
 // this label -- EnemyMonsterDisplay opts out with a null labelFontFile.
 describe("formatBarFraction (ProgressBar's %d/%d label, team-displays.md §5)", () => {
-  it("formats floor(currentPercent*max) over trunc(max)", () => {
+  it("formats binary32 floor(currentPercent*max) over floor(max)", () => {
     expect(formatBarFraction(1.0, 178)).toBe("178/178");
     expect(formatBarFraction(0, 178)).toBe("0/178");
   });
 
   it("floors a fractional eased percent rather than rounding", () => {
-    // 117/158 was mid-ease at ~0.7405...; floor(0.7405*158) = floor(116.99..) = 116, not 117 --
-    // pins the eased-percent-vs-raw-hp distinction (followup-consts.md §1 sanity check number).
-    expect(formatBarFraction(117 / 158, 158)).toBe("116/158");
+    // An actual intermediate percent; 117/158 itself settles to 117 with native float math.
+    expect(formatBarFraction(0.7405, 158)).toBe("116/158");
+    expect(formatBarFraction(117 / 158, 158)).toBe("117/158");
   });
 
-  it("truncates a non-integer max toward zero", () => {
+  it("floors a non-integer positive max", () => {
     expect(formatBarFraction(0.5, 99.9)).toBe("49/99");
   });
 });

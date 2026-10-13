@@ -22,7 +22,7 @@
 
 
 import { Container, Sprite, type Texture, type Ticker } from "pixi.js";
-import { pointSprite, makeTtfLabel, makeBitmapLabel, bitmapFontFile, ProgressBar, hpTint, CONTENT_SCALE_FACTOR, rectContainsPoint } from "@dib/renderer";
+import { pointSprite, makeTtfLabel, makeBitmapLabel, bitmapFontFile, ProgressBar, barRatio, hpTint, CONTENT_SCALE_FACTOR, rectContainsPoint } from "@dib/renderer";
 import { tween } from "../tween.js";
 import {
   FRIENDLY_NAME_LABEL_SIZE,
@@ -219,7 +219,7 @@ export class FriendlyMonsterDisplay extends Container {
 
 
   setHp(hp: number): void {
-    this.hpBar.setRatio(Math.max(0, hp / this.maxHp));
+    this.hpBar.setRatio(Math.max(0, barRatio(hp, this.maxHp)));
     this.hpBar.setTint(hpTint(hp, this.maxHp));
   }
 

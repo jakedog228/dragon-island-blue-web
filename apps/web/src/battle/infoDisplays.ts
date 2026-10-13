@@ -24,6 +24,7 @@ import {
   OUTLINE_FADE_ALPHA,
   pointSprite,
   ProgressBar,
+  barRatio,
   rectContainsPoint,
   type AssetLibrary,
 } from "@dib/renderer";
@@ -531,7 +532,7 @@ export async function buildLivingInfoContent(
     labelFontFile: null,
     max: xpMax,
   });
-  xpBar.setRatio(Math.min(Math.max(0, snapshot.xpThisLevel), xpMax) / xpMax);
+  xpBar.setRatio(barRatio(Math.min(Math.max(0, snapshot.xpThisLevel), xpMax), xpMax));
   // The popup content is never added to a Ticker, so present the settled fill directly — the
   // source's scheduled bar reaches this exact state on its first `update:` tick (the `first` snap).
   xpBar.snapToTarget();

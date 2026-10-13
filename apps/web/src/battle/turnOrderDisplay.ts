@@ -2,7 +2,7 @@
 
 
 import { Container, type FederatedPointerEvent, type Sprite, type Text, type Texture, type Ticker } from "pixi.js";
-import { nearestMinimumHit, pointSprite, makeTtfLabel, ProgressBar, hpTint, CONTENT_SCALE_FACTOR, type AssetLibrary } from "@dib/renderer";
+import { nearestMinimumHit, pointSprite, makeTtfLabel, ProgressBar, barRatio, hpTint, CONTENT_SCALE_FACTOR, type AssetLibrary } from "@dib/renderer";
 import { easeExponentialIn, easeExponentialOut } from "../tween.js";
 import {
   CallFunc,
@@ -677,7 +677,7 @@ export class TurnOrderDisplay extends Container {
 
   private applyHealth(entry: TurnOrderEntry, info: TurnOrderMonsterInfo): void {
     entry.bar.setMax(info.maxHp);
-    entry.bar.setRatio(info.maxHp > 0 ? Math.max(0, info.hp / info.maxHp) : 0);
+    entry.bar.setRatio(info.maxHp > 0 ? Math.max(0, barRatio(info.hp, info.maxHp)) : 0);
     entry.bar.setTint(hpTint(info.hp, info.maxHp));
   }
 

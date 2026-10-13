@@ -57,7 +57,7 @@ describe.each(["iphone", "ipad"] as const)("standard wide boss bars: %s", mode =
     }
     boss!.setHp(100);
     team.update(16);
-    expect(team.wideHealthBarState[0]).toMatchObject({ ratio: .5, displayedRatio: .975 });
+    expect(team.wideHealthBarState[0]).toMatchObject({ ratio: .5, displayedRatio: Math.fround(.975) }); // binary32 native easing
     for (let i = 0; i < 20; i++) team.update(16);
     expect(team.wideHealthBarState[0]!.displayedRatio).toBe(.5);
     // A reflow must never shift the stretched endpoints into the turn-order column.

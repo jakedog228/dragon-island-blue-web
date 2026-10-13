@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { BAR_GROW_SPEED, cropTextureRect, easeBarStep, hpTint } from "../src/barMath.js";
+import { BAR_GROW_SPEED, barRatio, cropTextureRect, easeBarStep, formatBarFraction, hpTint } from "../src/barMath.js";
 
 
 describe("hpTint", () => {
@@ -46,7 +46,7 @@ describe("easeBarStep", () => {
   });
 
   it("lands exactly on target when within one step (growing)", () => {
-    expect(easeBarStep(0.895, 0.9)).toBe(0.9);
+    expect(easeBarStep(0.895, 0.9)).toBe(Math.fround(0.9));
   });
 
   it("steps toward a lower target by the grow speed (shrinking bar)", () => {
@@ -67,6 +67,36 @@ describe("easeBarStep", () => {
 
   it("accepts the half-speed step used by the XP award popup", () => {
     expect(easeBarStep(0.5, 0.9, BAR_GROW_SPEED * 0.5)).toBeCloseTo(0.5125);
+  });
+
+  it("preserves the source's within-step cancellation before the final correction tick", () => {
+    const target = barRatio(1, 116);
+    const first = easeBarStep(Math.fround(0.025), target);
+    expect(first).toBe(0.008620688691735268);
+    expect(formatBarFraction(first, 116)).toBe("0/116");
+    const second = easeBarStep(first, target);
+    expect(second).toBe(target);
+    expect(formatBarFraction(second, 116)).toBe("1/116");
+  });
+});
+
+describe("ProgressBar binary32 values and labels", () => {
+  it.each([[1887, 2388, "1887/2388"], [241, 1457, "241/1457"],
+    [117, 158, "117/158"], [13, 22, "12/22"], [7, 23, "6/23"]])(
+    "formats source float arithmetic for %s/%s", (current, max, label) => {
+      expect(formatBarFraction(barRatio(current, max), max)).toBe(label);
+    },
+  );
+
+  it("rounds large XP operands before division, not just the resulting ratio", () => {
+    expect(barRatio(11744051, 16777217)).toBe(0.699999988079071);
+    expect(barRatio(11744051, 16777217)).not.toBe(Math.fround(11744051 / 16777217));
+    expect(formatBarFraction(barRatio(11744051, 16777217), 16777217)).toBe("11744051/16777216");
+  });
+
+  it("floors both label arguments after float storage", () => {
+    expect(formatBarFraction(0.5, 99.9)).toBe("49/99");
+    expect(formatBarFraction(0.5, -99.9)).toBe("-50/-100");
   });
 });
 

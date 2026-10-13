@@ -1,6 +1,7 @@
 import { Container } from "pixi.js";
 import {
   BAR_GROW_SPEED,
+  barRatio,
   Box,
   ProgressBar,
   makeTtfLabel,
@@ -198,7 +199,7 @@ export class XpAwardDisplay {
           barGrowSpeed: BAR_GROW_SPEED * 0.5,
         });
         bar.setTint(0xffff00);
-        bar.setRatio(entry.beforeXp / max);
+        bar.setRatio(barRatio(entry.beforeXp, max));
         const barScale = shrinkToFitScale(
           bar.contentWidth,
           bar.contentHeight,
@@ -217,7 +218,7 @@ export class XpAwardDisplay {
         });
         display.bars.push({
           bar,
-          targetRatio: Math.min(entry.afterXp, max) / max,
+          targetRatio: barRatio(Math.min(entry.afterXp, max), max),
           particles,
         });
       }
@@ -238,7 +239,7 @@ export class XpAwardDisplay {
     // so normalize that AUTHORED frame before the parent Box cross-centers it. With one
     // participant the columns are `[[entry], []]` and the empty one is only `Box.gap` wide, so
     // this rebase is the step that would expose any error in where `packBox` puts a
-    // negative-direction child (it did, until 2026-09-06; boxLayout.ts header).
+
     // `getLocalBounds()` is deliberately forbidden here: it starts at the first
     // painted sprite pixel, not the monster cell edge, and the Fire Cub's ~30.5pt transparent/cell
     // padding would then translate every monster and XP bar that far left.

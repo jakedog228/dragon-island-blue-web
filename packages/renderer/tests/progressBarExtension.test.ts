@@ -54,13 +54,13 @@ describe.each([410, 432])("extended ProgressBar at %s displayed points", width =
     const capWidth = foreground.leftWidth;
     bar.setRatio(.5);
     bar.update(16);
-    expect(bar.displayedRatio).toBe(.975);
+    expect(bar.displayedRatio).toBe(Math.fround(.975));
     for (let i = 0; i < 20; i++) bar.update(16);
     expect(mask.getLocalBounds().width).toBeCloseTo(fullFillWidth / 2);
     const half = mask.getLocalBounds().width;
     bar.setRatio(4999 / 10000);
     bar.update(16);
-    expect(half - mask.getLocalBounds().width).toBeCloseTo(fullFillWidth / 10000, 5);
+    expect(half - mask.getLocalBounds().width).toBeCloseTo(fullFillWidth * (.5 - Math.fround(4999 / 10000)), 5);
     expect(foreground.leftWidth).toBe(capWidth);
     expect(background.getBounds().width).toBeCloseTo(width);
     bar.setTint(0xff7f00);
@@ -88,8 +88,8 @@ describe.each([410, 432])("extended ProgressBar at %s displayed points", width =
     bar.update(16);
     bar.setExtendedWidth((width + 10) / .75);
     expect(parts(bar).root).toBe(root);
-    expect(bar.displayedRatio).toBe(.975);
-    expect(bar.ratio).toBe(.4);
+    expect(bar.displayedRatio).toBe(Math.fround(.975));
+    expect(bar.ratio).toBe(Math.fround(.4));
     bar.setExtendedWidth(undefined);
     expect(root.destroyed).toBe(true);
     expect(bar.children).toHaveLength(2);

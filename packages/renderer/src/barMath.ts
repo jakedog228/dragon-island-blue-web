@@ -4,10 +4,17 @@
 export const BAR_GROW_SPEED = 0.025;
 
 
+export function barRatio(current: number, max: number): number {
+  return Math.fround(Math.fround(current) / Math.fround(max));
+}
+
+
 export function easeBarStep(current: number, target: number, growSpeed = BAR_GROW_SPEED): number {
-  const diff = target - current;
-  if (Math.abs(diff) <= growSpeed) return target;
-  return current + Math.sign(diff) * growSpeed;
+  const storedCurrent = Math.fround(current);
+  const diff = Math.fround(Math.fround(target) - storedCurrent);
+  if (diff === 0) return storedCurrent;
+  const step = Math.min(Math.abs(diff), Math.fround(growSpeed));
+  return Math.fround(storedCurrent + Math.fround(Math.sign(diff) * step));
 }
 
 
@@ -40,5 +47,9 @@ export function cropTextureRect(full: PixelRect, ratio: number, horizontal: bool
 
 
 export function formatBarFraction(currentPercent: number, max: number): string {
-  return `${Math.floor(currentPercent * max)}/${Math.trunc(max)}`;
+
+  // Double arithmetic incorrectly renders 1887/2388 as 1886/2388. Do not round or add an
+  // epsilon: native binary32 flooring intentionally renders 13/22 as 12/22.
+  const storedMax = Math.fround(max);
+  return `${Math.floor(Math.fround(Math.fround(currentPercent) * storedMax))}/${Math.floor(storedMax)}`;
 }
