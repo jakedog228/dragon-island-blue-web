@@ -2217,12 +2217,11 @@ async function boot(options: BootOptions = {}): Promise<void> {
             await tween(stage.app.ticker, 250, (t) => { shade.alpha = t; });
             retireOutgoing();
             activate();
-            if (autoEnterTownName === undefined) {
-              node.playFieldMusic();
-            } else {
-              await node.enterTown(autoEnterTownName);
-            }
+            if (autoEnterTownName !== undefined) await node.enterTown(autoEnterTownName);
             await tween(stage.app.ticker, 250, (t) => { shade.alpha = 1 - t; });
+
+            // at the END of the 0.5 s fade, not its black midpoint (music-call-site-audit.md §4).
+            if (autoEnterTownName === undefined) node.playFieldMusic();
           } finally {
             shade.destroy();
           }
@@ -3416,16 +3415,22 @@ async function boot(options: BootOptions = {}): Promise<void> {
         await tween(stage.app.ticker, 250, (t) => { shade.alpha = t; });
         retireOutgoing();
         activate();
-        node.playFieldMusic();
+        const autoEnterTown = entry.kind === "arenaReturn" && entry.autoEnterTown;
+        // Auto-town ordering (Field, then Town) is unchanged pending an observation of the
+        // original (music-call-site-audit.md §4, UNVERIFIED).
         if (entry.kind === "arenaReturn" && entry.autoEnterTown) {
+          node.playFieldMusic();
           await node.enterTown(entry.townName);
         }
         await tween(stage.app.ticker, 250, (t) => { shade.alpha = 1 - t; });
         shade.destroy();
+        // `onEnterTransitionDidFinish` (DungeonNode/WorldNode) fires at the END of the 0.5 s fade,
+        // not at its black midpoint (music-call-site-audit.md §4).
+        if (!autoEnterTown) node.playFieldMusic();
+        // DungeonNode's world-exit branch constructs a new WorldNode. Its source `first` flag
 
-
-
-
+        // localized name after the return transition. Battle return is source-distinct because it
+        // resumes the retained world context.
         if (entry.kind === "dungeonReturn") node.showMapName();
         return;
       }
