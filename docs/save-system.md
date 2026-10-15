@@ -217,7 +217,8 @@ The selected archive never reaches the server. The browser computes the shared `
 the operator independently compiles and installs matching mechanics from extracted data.
 
 Each player has `slot-1`, `slot-2`, and `slot-3`. Revision and decision IDs gate mutations, one slot
-has one serialized writer, and retrying the same command ID/body returns the exact committed result.
+has one serialized writer, and retrying the same command ID/body returns the exact committed result
+while that receipt is retained (the newest 256 per slot; an older retry fails its revision check).
 
 ## Token-gated access
 

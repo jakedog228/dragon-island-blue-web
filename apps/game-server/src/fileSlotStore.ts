@@ -33,6 +33,15 @@ const RECEIPT_WRITE_CONCURRENCY = 8;
 // >100,000 receipts; retaining every full result eventually exhausts the server heap.
 const WARM_RECEIPT_LIMIT = 64;
 const REPLAY_RESULT_LIMIT = 32;
+/**
+ * Receipts exist for exact retry and duplicate-body detection, and a client only ever retries the
+ * one command its tab is still unsure of. Nothing rebuilds state from them, and an older retry is
+ * still refused by the revision gate before reduction, so it resyncs instead of double-committing.
+ * Keeping every receipt forever made a long campaign's snapshot 52 MB (rewritten per command) and
+ * its sidecars 4 GB.
+ */
+export const DEFAULT_RECEIPT_RETENTION = 256;
+const RECEIPT_DISCARD_CONCURRENCY = 8;
 // A cold long-running campaign has thousands of sidecars. Share the read budget across slots
 // and migrations: Promise.all over every receipt exhausted Windows file handles on real saves.
 const RECEIPT_READ_CONCURRENCY = 8;
@@ -208,6 +217,12 @@ export interface FileAuthoritativeSlotStoreOptions<S, P extends ProjectionBody =
   readonly legacyMigrations?: readonly LegacySimulationMigration<S, P>[];
   /** Failure-injection seam for deletion crash-safety tests. Production uses `fs.rm`. */
   readonly removePath?: typeof rm;
+  /**
+   * Most recent command receipts kept per slot (default `DEFAULT_RECEIPT_RETENTION`). Older command
+   * IDs fall out of the index and their sidecars are deleted after the snapshot that drops them is
+   * durable. A retry of a dropped ID is answered by the revision gate rather than replayed.
+   */
+  readonly receiptRetention?: number;
 }
 
 /**
@@ -231,6 +246,8 @@ export class FileAuthoritativeSlotStore<
   private readonly validateRecord:
     ((record: AuthoritativeRecordValidationInput<S, P>) => void) | undefined;
   private readonly removePath: typeof rm;
+  private readonly receiptRetention: number;
+  private receiptCleanup: Promise<void> = Promise.resolve();
   private readonly legacyRoot: string;
   private readonly logicPackId: string;
   private readonly simulationVersion: string;
@@ -273,6 +290,15 @@ export class FileAuthoritativeSlotStore<
       GameCommandResultV1Schema.parse(value) as ResultForBody<P>);
     this.validateRecord = options.validateRecord;
     this.removePath = options.removePath ?? rm;
+    this.receiptRetention = options.receiptRetention ?? DEFAULT_RECEIPT_RETENTION;
+    if (!Number.isSafeInteger(this.receiptRetention) || this.receiptRetention < 1) {
+      throw new Error("receiptRetention must be a positive integer");
+    }
+  }
+
+  /** Resolves once every background sidecar deletion queued so far has finished. */
+  async settleReceiptCleanup(): Promise<void> {
+    await this.receiptCleanup;
   }
 
   async transact<T>(
@@ -317,7 +343,8 @@ export class FileAuthoritativeSlotStore<
         const priorReceiptIds = materializing
           ? new Set<string>()
           : new Set(current.receipts.keys());
-        const pendingReceipts = [...completed.record.receipts]
+        const record = retainRecentReceipts(completed.record, this.receiptRetention);
+        const pendingReceipts = [...record.receipts]
           .filter(([commandId]) => !priorReceiptIds.has(commandId));
         for (let index = 0; index < pendingReceipts.length; index += RECEIPT_WRITE_CONCURRENCY) {
           await Promise.all(pendingReceipts
@@ -328,21 +355,26 @@ export class FileAuthoritativeSlotStore<
               DEFERRED_DIGESTS.set(receipt, resultDigest(result));
             }));
         }
-        const serialized = serializeV2(completed.record);
+        const serialized = serializeV2(record);
         await this.atomicWrite(path, `${JSON.stringify(serialized)}\n`);
-        const warmCount = [...completed.record.receipts.values()]
+        const warmCount = [...record.receipts.values()]
           .filter(receipt => receipt.loadResult === undefined).length;
         // Replace, never mutate, a published immutable record. The service revalidates the
         // compact index once per batch instead of scanning its entire history every command.
         const cachedRecord = warmCount >= WARM_RECEIPT_LIMIT
-          ? Object.freeze({ ...completed.record, receipts: deferredReceipts(path, serialized,
-            completed.record, this.parseCommandResult, this.replayResults) })
-          : completed.record;
+          ? Object.freeze({ ...record, receipts: deferredReceipts(path, serialized,
+            record, this.parseCommandResult, this.replayResults) })
+          : record;
         this.layouts.set(cachedRecord, "v2");
         this.currentCache.set(key, {
           fingerprint: await fingerprint(path),
           record: cachedRecord,
         });
+        // Only now that no durable index names them may dropped sidecars go: a crash before this
+        // leaves orphan files, never an index entry whose sidecar is missing. A materializing
+        // write's source history belongs to an immutable prior generation and is never touched.
+        const dropped = [...priorReceiptIds].filter((commandId) => !record.receipts.has(commandId));
+        if (dropped.length > 0) this.discardReceipts(path, dropped);
       }
       return completed.value;
     });
@@ -383,6 +415,21 @@ export class FileAuthoritativeSlotStore<
       receiptPathFor(path, commandId),
       `${JSON.stringify(sidecar)}\n`,
     );
+  }
+
+  /**
+   * Deletes sidecars off the command path. The first commit after this policy shipped can drop
+   * ~100k receipts at once; that must not hold the slot's transaction or a player's response.
+   * Failures are harmless (an unindexed sidecar is never read), so they are swallowed.
+   */
+  private discardReceipts(path: string, commandIds: readonly string[]): void {
+    this.receiptCleanup = this.receiptCleanup.then(async () => {
+      for (let index = 0; index < commandIds.length; index += RECEIPT_DISCARD_CONCURRENCY) {
+        await Promise.all(commandIds.slice(index, index + RECEIPT_DISCARD_CONCURRENCY).map(async (commandId) => {
+          try { await this.removePath(receiptPathFor(path, commandId), { force: true }); } catch { /* orphan only */ }
+        }));
+      }
+    });
   }
 
   private async readFile(
@@ -670,6 +717,15 @@ export class FileAuthoritativeSlotStore<
     });
     return current;
   }
+}
+
+/** Keeps the newest `limit` receipts; maps hold them in commit order. */
+function retainRecentReceipts<S, P extends ProjectionBody>(
+  record: AuthoritativeSlotRecord<S, P>,
+  limit: number,
+): AuthoritativeSlotRecord<S, P> {
+  if (record.receipts.size <= limit) return record;
+  return Object.freeze({ ...record, receipts: new Map([...record.receipts].slice(-limit)) });
 }
 
 function serializeV2<S, P extends ProjectionBody>(

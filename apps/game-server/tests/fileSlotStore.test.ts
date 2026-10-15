@@ -1196,7 +1196,7 @@ describe("restart-safe authoritative slot files", () => {
     expect(sidecarReads()).toBe(beforeReads); // Appending/compacting never loads old sidecars.
     const final = (await store.read(playerId, "slot-1"))!;
     expect(final.revision).toBe(150);
-    expect(final.receipts.size).toBe(150); // No idempotency history is discarded.
+    expect(final.receipts.size).toBe(150); // Inside the default retention window nothing is dropped.
     expect([...final.receipts.values()].filter(receipt => receipt.result !== undefined).length).toBeLessThan(64);
     expect(firstRecord.revision).toBe(1);
     expect(firstRecord.receipts.size).toBe(1);
@@ -1219,6 +1219,61 @@ describe("restart-safe authoritative slot files", () => {
       store: new FileAuthoritativeSlotStore(storeOptions(directory)) });
     await expect(restarted.execute(playerId, "slot-1", create)).resolves.toEqual({ ...created, idempotentReplay: true });
   }, 20_000); // 150 real durable fsync commits, including two compactions and replay eviction.
+
+  it("keeps only the newest receipts, deletes dropped sidecars, and lets the revision gate refuse a dropped retry", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "dib-game-store-retention-"));
+    directories.push(directory);
+    const make = () => new FileAuthoritativeSlotStore({ ...storeOptions(directory), receiptRetention: 4 });
+    const store = make();
+    const service = new AuthoritativeGameService({ pack, reducer, store });
+    const create = command("retention_create", 0, { type: "slot.create", starterElement: "Water" });
+    await service.execute(playerId, "slot-1", create);
+    const moves: { envelope: GameCommandEnvelopeV1; result: unknown }[] = [];
+    for (let revision = 1; revision < 10; revision++) {
+      const envelope = command(`retention_move_${revision}`, revision,
+        { type: "world.navigate", targetPoiId: "Forest" }, `decision-${revision}`);
+      moves.push({ envelope, result: await service.execute(playerId, "slot-1", envelope) });
+    }
+    await store.settleReceiptCleanup();
+    const kept = moves.slice(-4);
+    const path = await findSlotFile(directory);
+    const snapshot = JSON.parse(await readFile(path, "utf8")) as { receipts: { commandId: string }[] };
+    expect(snapshot.receipts.map((receipt) => receipt.commandId)).toEqual(kept.map(({ envelope }) => envelope.commandId));
+    expect((await readdir(receiptDirectoryForSlot(path))).sort()).toEqual(kept
+      .map(({ envelope }) => `${createHash("sha256").update(envelope.commandId).digest("hex")}.receipt`).sort());
+
+    // A retained command still replays exactly, warm and after a restart.
+    const last = kept.at(-1)!;
+    await expect(service.execute(playerId, "slot-1", last.envelope)).resolves.toEqual({ ...last.result as object, idempotentReplay: true });
+    const restarted = new AuthoritativeGameService({ pack, reducer, store: make() });
+    await expect(restarted.execute(playerId, "slot-1", last.envelope)).resolves.toEqual({ ...last.result as object, idempotentReplay: true });
+    // A dropped one is no longer recognised, and the revision gate refuses it: never a second commit.
+    await expect(restarted.execute(playerId, "slot-1", moves[0]!.envelope)).rejects.toMatchObject({ code: "REVISION_CONFLICT" });
+    await expect(restarted.execute(playerId, "slot-1", create)).rejects.toMatchObject({ code: "REVISION_CONFLICT" });
+    expect((await restarted.bootstrap(playerId, "slot-1")).revision).toBe(10);
+  });
+
+  it("never lets a slot index name a sidecar that is gone, even when cleanup fails", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "dib-game-store-retention-fault-"));
+    directories.push(directory);
+    const store = new FileAuthoritativeSlotStore({ ...storeOptions(directory), receiptRetention: 2,
+      removePath: async () => { throw new Error("disk busy"); } });
+    const service = new AuthoritativeGameService({ pack, reducer, store });
+    await service.execute(playerId, "slot-1", command("retention_fault_create", 0, { type: "slot.create", starterElement: "Water" }));
+    for (let revision = 1; revision < 5; revision++) {
+      await service.execute(playerId, "slot-1", command(`retention_fault_move_${revision}`, revision,
+        { type: "world.navigate", targetPoiId: "Forest" }, `decision-${revision}`));
+    }
+    await store.settleReceiptCleanup();
+    const path = await findSlotFile(directory);
+    // Failed deletions leave orphans, which a cold load never reads.
+    expect(await readdir(receiptDirectoryForSlot(path))).toHaveLength(5);
+    const cold = new AuthoritativeGameService({ pack, reducer,
+      store: new FileAuthoritativeSlotStore({ ...storeOptions(directory), receiptRetention: 2 }) });
+    expect((await cold.bootstrap(playerId, "slot-1")).revision).toBe(5);
+    expect((await cold.execute(playerId, "slot-1", command("retention_fault_move_5", 5,
+      { type: "world.navigate", targetPoiId: "Forest" }, "decision-5"))).revision).toBe(6);
+  });
 
   it("lists, bootstraps and appends after restart without reading history; old replay loads exactly once", async () => {
     const directory = await mkdtemp(join(tmpdir(), "dib-game-store-deferred-"));
