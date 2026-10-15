@@ -192,8 +192,12 @@ describe("dungeon all-theme scenario source contract", () => {
       expect(sfxPreload).toContain("/\\.mp3$/i.test(url)");
       expect(sfxPlayback).toContain("createBufferSource");
       expect(sfxPlayback).not.toContain("new Audio");
-      expect(musicPlayback).toContain("new Audio(url)");
-      expect(musicPlayback).not.toContain("decodeAudioData");
+      expect(sfxPlayback).not.toContain("musicOutput");
+      // Music is its own exclusive decoded-buffer track on the music gain, never an effect.
+      expect(musicPlayback).toContain("this.createTrack(url, this.musicHost)");
+      expect(musicPlayback).not.toContain("playSfx(");
+      expect(musicPlayback).not.toContain("this.effects()");
+      expect(audioSource).not.toContain("new Audio(");
       const assetLibrarySource = readSourceFile(
         resolve(root, "packages/renderer/src/assetLibrary.ts"), "utf8",
       );

@@ -14,7 +14,7 @@ try {
   // A fixture document avoids booting a second game while loading the real Vite audio module.
   await page.route("**/__audio_lifecycle_fixture__", (route) => route.fulfill({
     contentType: "text/html",
-    body: '<button id="start">Start audio</button><button id="retry">Retry audio</button>',
+    body: '<button id="start">Start audio</button>',
   }));
   await page.goto(`${origin}/__audio_lifecycle_fixture__`);
   await page.evaluate(async () => {
@@ -42,14 +42,7 @@ try {
         Object.defineProperty(document, "hidden", { configurable: true, value });
         document.dispatchEvent(new Event("visibilitychange"));
       },
-      denyNextPlay: () => {
-        const original = HTMLMediaElement.prototype.play;
-        HTMLMediaElement.prototype.play = function () {
-          HTMLMediaElement.prototype.play = original;
-          return Promise.reject(new DOMException("Fixture autoplay denial", "NotAllowedError"));
-        };
-        player.playMusic(url, { loop: true, assetName: "blocked" });
-      },
+      setMusic: (music) => player.setLevels({ sound: 0.75, music }),
       dispose: () => { player.dispose(); URL.revokeObjectURL(url); },
     };
   });
@@ -60,13 +53,16 @@ try {
   assert.equal(await page.evaluate(() => window.fixture.snapshot().musicPaused), true);
   await page.evaluate(() => window.fixture.hidden(false));
   await page.waitForFunction(() => window.fixture.snapshot().contextState === "running" && !window.fixture.snapshot().musicPaused);
-  await page.evaluate(() => window.fixture.denyNextPlay());
-  await page.waitForFunction(() => window.fixture.snapshot().musicNeedsGesture);
-  await page.click("#retry");
-  await page.waitForFunction(() => !window.fixture.snapshot().musicNeedsGesture && !window.fixture.snapshot().musicPaused);
+  // Music is a decoded buffer on the music gain (musicTrack.ts): the slider is that gain.
+  // AudioParam values are binary32, so 0.5 * 0.2 reads back as Math.fround(0.1).
+  assert(Math.abs(await page.evaluate(() => window.fixture.snapshot().musicVolume) - 0.1) < 1e-6);
+  await page.evaluate(() => window.fixture.setMusic(0));
+  assert.equal(await page.evaluate(() => window.fixture.snapshot().musicVolume), 0);
+  await page.evaluate(() => window.fixture.setMusic(0.75));
+  assert.equal(await page.evaluate(() => window.fixture.snapshot().musicPaused), false);
   await page.evaluate(() => window.fixture.dispose());
   assert.deepEqual(errors, []);
-  console.log("audio-lifecycle: PASS (visibility pause/recovery and trusted gesture retry)");
+  console.log("audio-lifecycle: PASS (visibility pause/recovery and music level on the channel gain)");
 } finally {
   await browser.close();
 }

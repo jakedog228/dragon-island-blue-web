@@ -1,6 +1,8 @@
 
-
-
+// exclusive music channel and REPLACES the looping battle track (never mixes over it), and the
+// loss path leaves the battle loop running untouched (the original plays/stops nothing on defeat).
+// Music tracks are only ever created by audio.ts's playMusic (musicTrack.ts; sfx are separate
+// buffer sources), so the opt-in `__DIB_MUSIC_TRACK_LOG__` observes exactly the music channel.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -62,13 +64,8 @@ async function runBattle({
           .map((shortType) => ({ shortType, level: pLevel })),
         enemyTeam: [{ shortType: "Spark", level: eLevel }],
       };
-      const NativeAudio = window.Audio;
       window.__musicLog = [];
-      window.Audio = function (src) {
-        const el = new NativeAudio(src);
-        window.__musicLog.push(el);
-        return el;
-      };
+      window.__DIB_MUSIC_TRACK_LOG__ = window.__musicLog;
       window.__musicSnapshot = () =>
         window.__musicLog.map((el) => ({
           src: el.src,
@@ -241,7 +238,7 @@ async function runBattle({
     // must fill the grid's own contentSize exactly, since `-[Scale9Popup newConfiguration:]` cuts
     // the card from that box. A negative-direction Box packs unequal children correctly only if
     // each child ENDS at the running offset, and `playerCount: 1` is the case that makes them
-    // unequal (`sub_65ae0` returns `[[entry], []]`, the empty column measuring one Box.gap).
+
     const grid = snapshot.postBattle.grid;
     assert(grid, `${label}: XP display state is missing its grid geometry`);
     assert.equal(grid.inkStart, 0, `${label}: XP columns start outside the card: ${JSON.stringify(grid)}`);
@@ -359,7 +356,7 @@ try {
     assert.equal(loss[0].paused, false, "loss: battle loop must keep playing under the defeat popup");
     console.log("battle-end-audio: PASS (loss keeps battle loop and freezes terminal TU state)");
   } else if (process.env.DIB_XP_SINGLE_ONLY === "1") {
-    // A brand-new save's first battle: ONE party monster. `sub_65ae0` still returns `columns`
+
     // arrays, so the grid packs the monster's ~218pt column against an EMPTY column worth one
     // Box.gap — the first unequal-size negative-direction pack in the port, and the case that
     // exposed `packBox` emitting each child's FAR edge as its position (monster + XP bar rendered

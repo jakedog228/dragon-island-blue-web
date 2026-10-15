@@ -1,3 +1,9 @@
+import { MusicTrack, type MusicChannelTrack, type MusicTrackHost } from "./musicTrack.js";
+
+
+
+
+
 
 
 
@@ -8,7 +14,20 @@ export class AudioPlayer {
 
 
   private readonly pendingBuffers = new Map<string, Promise<AudioBuffer>>();
-  private music: HTMLAudioElement | undefined;
+  private music: MusicChannelTrack | undefined;
+  /** The music channel gain, holding `musicPercent * 0.2`. Tracks are decoded buffers played into
+   *  it (musicTrack.ts): iPhone WebKit reverts `HTMLMediaElement.volume`, and on-device
+   *  `createMediaElementSource` routing did not reliably honour this gain. */
+  private musicGain: GainNode | undefined;
+  /** The current and one previous decoded track, so a battle or town replaying the same track does
+   *  not decode it again. A track is at most ~100 s (~38 MB of PCM); more would cost memory. */
+  private readonly musicBuffers = new Map<string, Promise<AudioBuffer>>();
+  private static readonly MUSIC_BUFFER_CACHE = 2;
+  private readonly musicHost: MusicTrackHost = {
+    context: () => this.context(),
+    output: () => this.musicOutput(),
+    load: (url) => this.loadMusic(url),
+  };
   private hidden = false;
   private unlocked = false;
   private retryMusic = false;
@@ -31,7 +50,12 @@ export class AudioPlayer {
 
   private static readonly MUSIC_VOLUME_SCALE = 0.2;
 
-  constructor(private config: { sound: number; music: number }) {}
+  /** `createTrack` exists so lifecycle tests can observe the host policy with scripted tracks. */
+  constructor(
+    private config: { sound: number; music: number },
+    private readonly createTrack: (url: string, host: MusicTrackHost) => MusicChannelTrack =
+      (url, host) => new MusicTrack(host, url),
+  ) {}
 
   get soundLevel(): number {
     return this.config.sound;
@@ -46,6 +70,7 @@ export class AudioPlayer {
     readonly musicLevel: number;
     readonly musicAssetName: string | null;
     readonly musicPaused: boolean | null;
+    readonly musicVolume: number | null;
     readonly contextState: AudioContextState | null;
     readonly hidden: boolean;
     readonly musicNeedsGesture: boolean;
@@ -57,6 +82,7 @@ export class AudioPlayer {
       musicLevel: this.config.music,
       musicAssetName: this.music?.dataset["assetName"] ?? null,
       musicPaused: this.music?.paused ?? null,
+      musicVolume: this.musicGain?.gain.value ?? null,
       contextState: this.ctx?.state ?? null,
       hidden: this.hidden,
       musicNeedsGesture: this.retryMusic && !this.hidden,
@@ -71,7 +97,42 @@ export class AudioPlayer {
     validateLevel("music", config.music);
     this.config = { ...config };
     if (this.effectsGain) this.effectsGain.gain.value = config.sound;
-    if (this.music) this.music.volume = config.music * AudioPlayer.MUSIC_VOLUME_SCALE;
+    // The background-music `setVolume:` analog.
+    if (this.musicGain) this.musicGain.gain.value = config.music * AudioPlayer.MUSIC_VOLUME_SCALE;
+  }
+
+  /** Master node for the music channel, gain == `music * 0.2`. Every track connects here. */
+  private musicOutput(): GainNode {
+    if (!this.musicGain) {
+      this.musicGain = this.context().createGain();
+      this.musicGain.gain.value = this.config.music * AudioPlayer.MUSIC_VOLUME_SCALE;
+      this.musicGain.connect(this.context().destination);
+    }
+    return this.musicGain;
+  }
+
+  private loadMusic(url: string): Promise<AudioBuffer> {
+    let pending = this.musicBuffers.get(url);
+    if (pending) {
+      this.musicBuffers.delete(url);
+    } else {
+      // Bind the session's context now: a load outliving dispose() must not create a new one.
+      const context = this.context();
+      pending = (async () => {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`music fetch failed: ${res.status} ${url}`);
+        return context.decodeAudioData(await res.arrayBuffer());
+      })();
+      // A failed load must not be cached; a later play retries it.
+      pending.catch(() => {
+        if (this.musicBuffers.get(url) === pending) this.musicBuffers.delete(url);
+      });
+    }
+    this.musicBuffers.set(url, pending);
+    while (this.musicBuffers.size > AudioPlayer.MUSIC_BUFFER_CACHE) {
+      this.musicBuffers.delete(this.musicBuffers.keys().next().value as string);
+    }
+    return pending;
   }
 
   unlock(): void {
@@ -206,8 +267,8 @@ export class AudioPlayer {
     src.start();
   }
 
-  /** `sub_9169c`: retain the latest category, deferring selection (including its RNG draw) when
-   * another category owns the lock. The callback accepts the source's unlock override: 1, true. */
+
+
   requestMusic(category: string, trackCount: number, loop: boolean,
     selectAndPlay: (trackCount: number, loop: boolean) => void): void {
     if (this.musicLock !== category) this.backgroundRequest = selectAndPlay;
@@ -215,13 +276,13 @@ export class AudioPlayer {
     selectAndPlay(trackCount, loop);
   }
 
-  /** `sub_91650`: Casino's selection draw is owned by the egg session, before presentation. */
+
   lockMusic(category: string): void {
     this.musicLock = category;
   }
 
-  /** `sub_917cc`: only the matching owner may unlock; replay the remembered category using
-   * count=1/loop=true, then clear it. This includes a request made BEFORE Casino took the lock. */
+
+
   releaseMusicLock(category: string): void {
     if (this.musicLock !== category) return;
     this.musicLock = undefined;
@@ -236,16 +297,15 @@ export class AudioPlayer {
    *  only from the slot-machine music-lock release; every other change is a replacement play. */
   playMusic(url: string, opts: { loop: boolean; assetName?: string }): void {
     this.music?.pause();
-    const next = new Audio(url);
+    const next = this.createTrack(url, this.musicHost);
     this.music = next;
     if (opts.assetName) next.dataset["assetName"] = opts.assetName;
     next.loop = opts.loop;
-    next.volume = this.config.music * AudioPlayer.MUSIC_VOLUME_SCALE;
     this.retryMusic = true;
     if (!this.hidden) this.startMusic(next);
   }
 
-  private startMusic(next: HTMLAudioElement): void {
+  private startMusic(next: MusicChannelTrack): void {
     const attempt = ++this.musicAttempt;
     this.musicPlayPending = true;
     this.retryMusic = false;
@@ -253,15 +313,11 @@ export class AudioPlayer {
       if (attempt === this.musicAttempt) this.musicPlayPending = false;
     }).catch((error: unknown) => {
       if (attempt === this.musicAttempt) this.musicPlayPending = false;
-      // Replacing the exclusive channel pauses its preceding HTMLAudioElement. Chromium rejects
-      // that element's still-pending play() promise with AbortError; this is the expected
-      // supersession path, not an audio failure. Preserve fail-loud behavior for every other
-      // rejection and for an AbortError on the element that still owns the channel.
-      if (
-        (this.music !== next || attempt !== this.musicAttempt) &&
-        error instanceof DOMException &&
-        error.name === "AbortError"
-      ) return;
+      // A superseded or disposed attempt's outcome is moot: replacing the exclusive channel
+      // pauses the preceding track (an HTMLMediaElement rejects its pending play() with
+      // AbortError), and a decode on a disposed session's closed context rejects. Preserve
+      // fail-loud behavior for every failure of the track that still owns the channel.
+      if (this.music !== next || attempt !== this.musicAttempt) return;
       // Autoplay denial is a browser permission state, not corrupt game content. Retry only
       // the current track on a later real gesture, never replay an obsolete scene's request.
       if (error instanceof DOMException && error.name === "NotAllowedError") {
@@ -294,6 +350,9 @@ export class AudioPlayer {
     this.backgroundRequest = undefined;
     this.music?.pause();
     this.music = undefined;
+    this.musicBuffers.clear();
+    this.musicGain?.disconnect();
+    this.musicGain = undefined;
     this.effectsGain?.disconnect();
     this.effectsGain = undefined;
     const context = this.ctx;

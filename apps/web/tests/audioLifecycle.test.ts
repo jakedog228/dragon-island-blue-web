@@ -48,7 +48,9 @@ function setup() {
   vi.stubGlobal("Audio", FakeAudio);
   vi.stubGlobal("AudioContext", FakeContext);
   const document = new FakeDocument();
-  const player = new AudioPlayer({ sound: 0.75, music: 0.5 });
+  // Scripted tracks resolve from the current `Audio` stub, so a test can swap behaviors per track.
+  const player = new AudioPlayer({ sound: 0.75, music: 0.5 },
+    (url) => new (globalThis as unknown as { Audio: new (src: string) => FakeAudio }).Audio(url));
   player.installLifecycle(document as unknown as Document);
   return { player, document };
 }
@@ -78,7 +80,6 @@ describe("foreground game audio", () => {
     await settle();
     expect(music.play).toHaveBeenCalledTimes(2);
     expect(music.currentTime).toBe(12);
-    expect(music.volume).toBe(0.1);
     expect(select).toHaveBeenCalledOnce();
     expect(FakeAudio.instances).toHaveLength(1);
   });

@@ -177,13 +177,9 @@ try {
       captureCards: { 1: 1, 2: 0, 3: 0 },
       tutorialFlags: ["Tutorial0", "Tutorial1", "Tutorial2", "Tutorial4", "flashTownExit"],
     };
-    const NativeAudio = window.Audio;
     window.__townMusicLog = [];
-    window.Audio = function (src) {
-      const element = new NativeAudio(src);
-      window.__townMusicLog.push(element);
-      return element;
-    };
+    // Every music track playMusic creates (musicTrack.ts); sfx never enter this log.
+    window.__DIB_MUSIC_TRACK_LOG__ = window.__townMusicLog;
     window.__townMusicSnapshot = () => window.__townMusicLog.map((element) => ({
       assetName: element.dataset.assetName,
       loop: element.loop,
