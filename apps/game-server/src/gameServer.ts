@@ -25,7 +25,7 @@ import {
 import type { SaveSlotId } from "@dib/save-protocol";
 import { AccountRequestError } from "./invites.js";
 import { createLogger, errorFields, type LogFields, type Logger } from "./logging.js";
-import { RateLimiter, resolveClientAddress, type RateLimitOptions } from "./rateLimit.js";
+import { RateLimiter, clientRateLimitKey, resolveClientAddress, type RateLimitOptions } from "./rateLimit.js";
 import type { CommunityHttp } from "./community.js";
 import { PvpHttp } from "./pvpHttp.js";
 import type { PvpService } from "./pvpService.js";
@@ -278,7 +278,7 @@ class GameHttpRuntime {
       // ran above, so a browser on a non-allowlisted origin was already refused.
       this.enforceRateLimit(
         this.scoreboardLimiter,
-        resolveClientAddress(
+        clientRateLimitKey(
           request.headers["x-forwarded-for"],
           request.socket.remoteAddress,
           this.trustProxy,
@@ -313,7 +313,7 @@ class GameHttpRuntime {
       // caller's bucket only on requests a correctly-configured server would actually have served.
       this.enforceRateLimit(
         this.registrationLimiter,
-        resolveClientAddress(
+        clientRateLimitKey(
           request.headers["x-forwarded-for"],
           request.socket.remoteAddress,
           this.trustProxy,
@@ -344,7 +344,7 @@ class GameHttpRuntime {
       // caller-supplied login token into a player identity.
       this.enforceRateLimit(
         this.sessionLimiter,
-        resolveClientAddress(
+        clientRateLimitKey(
           request.headers["x-forwarded-for"],
           request.socket.remoteAddress,
           this.trustProxy,

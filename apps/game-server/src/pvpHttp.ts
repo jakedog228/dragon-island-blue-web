@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 import { PVP_PROTOCOL_VERSION, PvpErrorV1Schema } from "@dib/game-protocol";
 import { PvpService, PvpServiceError, type PvpPrincipal } from "./pvpService.js";
-import { RateLimiter, resolveClientAddress } from "./rateLimit.js";
+import { RateLimiter, clientRateLimitKey } from "./rateLimit.js";
 import type { Logger } from "./logging.js";
 
 const displayName = z.string().trim().min(1).max(40).refine((value) => !/[\u0000-\u001f\u007f]/.test(value), "Use a single-line player name.");
@@ -61,7 +61,7 @@ export class PvpHttp {
   async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     try {
       const path = new URL(request.url ?? "/", "http://pvp.local").pathname;
-      const address = resolveClientAddress(request.headers["x-forwarded-for"], request.socket.remoteAddress, this.options.trustProxy);
+      const address = clientRateLimitKey(request.headers["x-forwarded-for"], request.socket.remoteAddress, this.options.trustProxy);
       this.limit(this.addresses, address, response);
       if (request.method === "GET" && path === "/api/pvp/info") {
         send(response, 200, { protocolVersion: PVP_PROTOCOL_VERSION, enabled: this.options.service !== undefined }); return;

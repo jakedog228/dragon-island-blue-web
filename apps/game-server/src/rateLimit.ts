@@ -13,6 +13,8 @@
  * trade a request-rate problem for a memory-exhaustion one.
  */
 
+import { isIPv4, isIPv6 } from "node:net";
+
 export interface RateLimitOptions {
   /** Sustained refill rate. */
   readonly perMinute: number;
@@ -125,4 +127,53 @@ export function resolveClientAddress(
     if (nearest !== undefined) return nearest;
   }
   return socketAddress ?? "unknown";
+}
+
+/**
+ * Resolves the key an address-scoped limiter should spend.
+ *
+ * A single IPv6 subscriber is routinely delegated a whole /64 (often far more), so keying on the
+ * full address would let one caller rotate through 2^64 fresh buckets. IPv6 addresses therefore
+ * collapse to their /64; IPv4 and IPv4-mapped IPv6 addresses stay per-address. Logs keep the full
+ * address from `resolveClientAddress` -- only throttling is coarsened.
+ */
+export function clientRateLimitKey(
+  forwardedFor: string | string[] | undefined,
+  socketAddress: string | undefined,
+  trustProxy: boolean,
+): string {
+  return addressRateLimitKey(resolveClientAddress(forwardedFor, socketAddress, trustProxy));
+}
+
+export function addressRateLimitKey(address: string): string {
+  let candidate = address.trim();
+  if (candidate.startsWith("[")) {
+    const end = candidate.indexOf("]");
+    if (end > 0) candidate = candidate.slice(1, end);
+  }
+  const zone = candidate.indexOf("%");
+  if (zone >= 0) candidate = candidate.slice(0, zone);
+  if (isIPv4(candidate)) return candidate;
+  if (!isIPv6(candidate)) return address;
+  const groups = expandIpv6(candidate);
+  // ::ffff:a.b.c.d is an IPv4 client seen through a dual-stack socket; it is one IPv4 address, not
+  // a member of a shared /64, and must not collapse every IPv4 caller into the same bucket.
+  if (groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff) {
+    return [groups[6]! >> 8, groups[6]! & 0xff, groups[7]! >> 8, groups[7]! & 0xff].join(".");
+  }
+  return `${groups.slice(0, 4).map((group) => group.toString(16)).join(":")}::/64`;
+}
+
+/** Expands a syntactically valid IPv6 literal (already checked by `isIPv6`) into eight 16-bit groups. */
+function expandIpv6(address: string): number[] {
+  const parse = (part: string): number[] => part === "" ? [] : part.split(":").flatMap((group) => {
+    if (!group.includes(".")) return [Number.parseInt(group, 16)];
+    const [a, b, c, d] = group.split(".").map((octet) => Number.parseInt(octet, 10));
+    return [(a! << 8) | b!, (c! << 8) | d!];
+  });
+  const split = address.indexOf("::");
+  if (split < 0) return parse(address);
+  const head = parse(address.slice(0, split));
+  const tail = parse(address.slice(split + 2));
+  return [...head, ...new Array<number>(8 - head.length - tail.length).fill(0), ...tail];
 }

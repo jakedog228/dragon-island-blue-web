@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { GAME_PROTOCOL_VERSION, type LogicPackDescriptorV1 } from "@dib/game-protocol";
 import { AuthoritativeGameService, GameServiceError, type GameCommandReducer } from "@dib/game-service";
 import { createGameServer } from "../src/gameServer.js";
-import { RateLimiter, resolveClientAddress } from "../src/rateLimit.js";
+import { RateLimiter, addressRateLimitKey, resolveClientAddress } from "../src/rateLimit.js";
 
 /**
  * `POST /api/game/session` is unauthenticated and converts a caller-supplied login token into a
@@ -234,6 +234,10 @@ describe("session route throttling", () => {
     expect((await sessionRequest(endpoint, { "X-Forwarded-For": "203.0.113.1" })).status).toBe(429);
     // A genuinely different client behind the same proxy is not collateral damage.
     expect((await sessionRequest(endpoint, { "X-Forwarded-For": "203.0.113.2" })).status).toBe(200);
+    // One IPv6 subscriber owns a whole /64: rotating the interface identifier is not a new client.
+    expect((await sessionRequest(endpoint, { "X-Forwarded-For": "2001:db8:1:2::1" })).status).toBe(200);
+    expect((await sessionRequest(endpoint, { "X-Forwarded-For": "2001:db8:1:2:dead:beef:0:7" })).status).toBe(429);
+    expect((await sessionRequest(endpoint, { "X-Forwarded-For": "2001:db8:1:3::1" })).status).toBe(200);
   });
 
   it("is unlimited when no rate limit is configured", async () => {
@@ -241,5 +245,30 @@ describe("session route throttling", () => {
     for (let index = 0; index < 5; index += 1) {
       expect((await sessionRequest(endpoint)).status).toBe(200);
     }
+  });
+});
+
+describe("addressRateLimitKey", () => {
+  it("collapses IPv6 addresses to their /64 in every spelling", () => {
+    const key = "2001:db8:a:b::/64";
+    expect(addressRateLimitKey("2001:db8:a:b::1")).toBe(key);
+    expect(addressRateLimitKey("2001:0DB8:000a:000b:ffff:ffff:ffff:ffff")).toBe(key);
+    expect(addressRateLimitKey("[2001:db8:a:b::1]")).toBe(key);
+    expect(addressRateLimitKey("2001:db8:a:b::1%eth0")).toBe(key);
+    expect(addressRateLimitKey("2001:db8:a:b:1:2:192.0.2.1")).toBe(key);
+    expect(addressRateLimitKey("::1")).toBe("0:0:0:0::/64");
+    expect(addressRateLimitKey("2001:db8:a:c::1")).not.toBe(key);
+  });
+
+  it("keeps IPv4 and IPv4-mapped IPv6 callers per address", () => {
+    expect(addressRateLimitKey("203.0.113.9")).toBe("203.0.113.9");
+    expect(addressRateLimitKey("::ffff:203.0.113.9")).toBe("203.0.113.9");
+    expect(addressRateLimitKey("0:0:0:0:0:ffff:cb00:7109")).toBe("203.0.113.9");
+    expect(addressRateLimitKey("::ffff:203.0.113.10")).not.toBe(addressRateLimitKey("::ffff:203.0.113.9"));
+  });
+
+  it("passes non-address keys through unchanged", () => {
+    expect(addressRateLimitKey("unknown")).toBe("unknown");
+    expect(addressRateLimitKey("not an address")).toBe("not an address");
   });
 });

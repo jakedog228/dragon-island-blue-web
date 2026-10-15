@@ -8,7 +8,7 @@ import { AccountRequestError, createAccount, loginTokenPlayerId, readAccount } f
 import { MOD_SOURCES, type ModSource } from "@dib/mod-kernel/catalog";
 import { CatalogError, ModCatalog, MOD_UPLOAD_LIMIT, SCREENSHOT_LIMIT, object, parseCatalogQuery, textField } from "./modCatalog.js";
 import type { OfficialMod } from "./officialMods.js";
-import { RateLimiter, resolveClientAddress } from "./rateLimit.js";
+import { RateLimiter, clientRateLimitKey } from "./rateLimit.js";
 
 export interface CommunityOptions {
   directory: string;
@@ -57,7 +57,7 @@ export class CommunityHttp {
     const url = new URL(req.url ?? "/", "http://community.local");
     const path = url.pathname.replace(/^\/api\/community/, "");
     const method = req.method ?? "GET";
-    const address = resolveClientAddress(req.headers["x-forwarded-for"], req.socket.remoteAddress, this.options.trustProxy);
+    const address = clientRateLimitKey(req.headers["x-forwarded-for"], req.socket.remoteAddress, this.options.trustProxy);
     this.limit(this.reads, address, res);
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
