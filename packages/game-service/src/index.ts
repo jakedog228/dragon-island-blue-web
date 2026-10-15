@@ -370,6 +370,19 @@ export class AuthoritativeGameService<S, P extends ProjectionBody = ProjectionBo
   /** Receipt histories grow monotonically. Validate an externally loaded identity once, then mark
    * each service-created successor after its already-validated receipt is appended. */
   private readonly validatedReceiptHistories = new WeakSet<object>();
+  /**
+   * The exact serialized content of each state/projection pair this service has already passed
+   * through `validatePersistedRecord`, keyed by the state object. Re-projecting the full simulation
+   * stack is the dominant per-command cost, and command N+1 otherwise repeats it on the record
+   * command N just validated and committed. The content check (not identity alone) means a pair
+   * mutated in place, or reloaded from disk as new objects, is validated again in full.
+   */
+  /** Receipt entries that passed validation, mapped to the command id they were validated under. */
+  private readonly validatedReceipts = new WeakMap<object, string>();
+  private readonly validatedRecordContent = new WeakMap<object, {
+    readonly projection: unknown;
+    readonly content: string;
+  }>();
 
   constructor(options: AuthoritativeGameServiceOptions<S, P>) {
     // Descriptor admission is part of the service boundary. In particular, the v11 historical
@@ -525,7 +538,9 @@ export class AuthoritativeGameService<S, P extends ProjectionBody = ProjectionBo
       }
       const eventCursorEnd = previousCursor + events.length;
       const receipts = new Map<string, StoredReceipt<P>>(current?.receipts ?? []);
-      receipts.set(envelope.commandId, { canonicalEnvelope, result });
+      const receipt: StoredReceipt<P> = { canonicalEnvelope, result };
+      receipts.set(envelope.commandId, receipt);
+      this.validatedReceipts.set(receipt, envelope.commandId);
       const record: AuthoritativeSlotRecord<S, P> = Object.freeze({
         playerId,
         slotId,
@@ -541,6 +556,8 @@ export class AuthoritativeGameService<S, P extends ProjectionBody = ProjectionBo
       // `current` was validated above and `result` passed the installed generation's strict parser.
       // Mark this immutable successor now so command N+1 does not rescan N historical receipts.
       this.validatedReceiptHistories.add(record);
+      // `validatePersistedRecord` above already accepted exactly this state/projection pair.
+      this.rememberValidatedContent(record.state, record.projection);
       transactionFinishedAt = this.timingNow();
       return { record, value: result };
     });
@@ -615,7 +632,8 @@ export class AuthoritativeGameService<S, P extends ProjectionBody = ProjectionBo
 
   private validateStoredRecord(record: AuthoritativeSlotRecord<S, P>): void {
     try {
-      const projection = this.parseProjection(record.projection);
+      const contentValidated = this.hasValidatedContent(record.state, record.projection);
+      const projection = contentValidated ? record.projection : this.parseProjection(record.projection);
       if (
         projection.logicPackId !== this.pack.logicPackId ||
         projection.simulationVersion !== this.pack.simulationVersion
@@ -625,9 +643,12 @@ export class AuthoritativeGameService<S, P extends ProjectionBody = ProjectionBo
       // File storage validates deferred sidecars on access, but AuthoritativeSlotStore is also the
       // boundary implemented by future database adapters and test stores. Validate every receipt
       // once for each externally supplied immutable record identity; service-created successors
-      // are marked at construction after their one new result has passed the same parser.
+      // are marked at construction after their one new result has passed the same parser. A store
+      // may republish the same receipt entries under a new record (trimming or deferring its
+      // index), so entries are also remembered individually under the command id they passed as.
       if (!this.validatedReceiptHistories.has(record)) {
         for (const [commandId, receipt] of record.receipts) {
+          if (this.validatedReceipts.get(receipt) === commandId) continue;
           const envelope = GameCommandEnvelopeV1Schema.parse(JSON.parse(receipt.canonicalEnvelope));
           if (
             envelope.commandId !== commandId ||
@@ -637,21 +658,25 @@ export class AuthoritativeGameService<S, P extends ProjectionBody = ProjectionBo
           }
           // Deferred results are validated when replayed. The full canonical index is still
           // checked now, so mismatched duplicate bodies never trigger a historical read.
-          if (receipt.loadResult !== undefined) continue;
-          const result = this.parseCommandResult(receipt.result);
-          if (result.commandId !== commandId) {
-            throw new Error(`persisted receipt ${commandId} contains result ${result.commandId}`);
+          if (receipt.loadResult === undefined) {
+            const result = this.parseCommandResult(receipt.result);
+            if (result.commandId !== commandId) {
+              throw new Error(`persisted receipt ${commandId} contains result ${result.commandId}`);
+            }
+            if (
+              result.projection.logicPackId !== this.pack.logicPackId ||
+              result.projection.simulationVersion !== this.pack.simulationVersion
+            ) {
+              throw new Error("persisted receipt is pinned to a different installed simulation");
+            }
           }
-          if (
-            result.projection.logicPackId !== this.pack.logicPackId ||
-            result.projection.simulationVersion !== this.pack.simulationVersion
-          ) {
-            throw new Error("persisted receipt is pinned to a different installed simulation");
-          }
+          this.validatedReceipts.set(receipt, commandId);
         }
         this.validatedReceiptHistories.add(record);
       }
+      if (contentValidated) return;
       this.validatePersistedRecord({ state: record.state, projection });
+      this.rememberValidatedContent(record.state, record.projection);
     } catch (error) {
       if (error instanceof GameServiceError) throw error;
       throw new GameServiceError(
@@ -659,6 +684,18 @@ export class AuthoritativeGameService<S, P extends ProjectionBody = ProjectionBo
         error instanceof Error ? error.message : "authoritative wire cannot be validated",
       );
     }
+  }
+
+  private rememberValidatedContent(state: S, projection: ProjectionForBody<P>): void {
+    if (typeof state !== "object" || state === null) return;
+    this.validatedRecordContent.set(state, { projection, content: JSON.stringify([state, projection]) });
+  }
+
+  private hasValidatedContent(state: S, projection: ProjectionForBody<P>): boolean {
+    if (typeof state !== "object" || state === null) return false;
+    const validated = this.validatedRecordContent.get(state);
+    return validated !== undefined && validated.projection === projection &&
+      validated.content === JSON.stringify([state, projection]);
   }
 
   private validatePersistedRecord(record: AuthoritativeRecordValidationInput<S, P>): void {

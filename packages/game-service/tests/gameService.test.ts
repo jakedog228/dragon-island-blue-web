@@ -420,6 +420,92 @@ describe("AuthoritativeGameService", () => {
     }
   });
 
+  it("validates each committed state/projection pair once instead of again on the next command", async () => {
+    const validated: string[] = [];
+    const service = new AuthoritativeGameService({
+      pack,
+      reducer,
+      validateRecord: ({ state }) => { validated.push(`${state.poi}:${state.visits}`); },
+    });
+    await service.execute("player-a", "slot-1", command(
+      "command_create_0001", 0, { type: "slot.create", starterElement: "Water" },
+    ));
+    await service.execute("player-a", "slot-1", command(
+      "command_nav_forest_1", 1, { type: "world.navigate", targetPoiId: "Forest" }, "decision-1",
+    ));
+    await service.execute("player-a", "slot-1", command(
+      "command_nav_city_001", 2, { type: "world.navigate", targetPoiId: "First_City" }, "decision-2",
+    ));
+    await service.bootstrap("player-a", "slot-1");
+    await service.listSlots("player-a");
+    expect(validated).toEqual(["First_City:0", "Forest:1", "First_City:2"]);
+  });
+
+  it("re-validates a cached record whose state was mutated in place", async () => {
+    const store = new InMemoryAuthoritativeSlotStore<TestState>();
+    const service = new AuthoritativeGameService({
+      pack,
+      reducer,
+      store,
+      validateRecord: ({ state }) => {
+        if (state.poi === "foreign") throw new Error("persisted state is foreign");
+      },
+    });
+    await service.execute("player-a", "slot-1", command(
+      "command_create_0001", 0, { type: "slot.create", starterElement: "Water" },
+    ));
+    const record = await store.read("player-a", "slot-1");
+    if (record === undefined) throw new Error("test slot missing");
+    (record.state as { poi: string }).poi = "foreign";
+
+    await expect(service.bootstrap("player-a", "slot-1")).rejects.toMatchObject({ code: "STATE_CORRUPT" });
+    await expect(service.execute("player-a", "slot-1", command(
+      "command_nav_forest_1", 1, { type: "world.navigate", targetPoiId: "Forest" }, "decision-1",
+    ))).rejects.toMatchObject({ code: "STATE_CORRUPT" });
+  });
+
+  it("does not rescan receipt entries a store republishes under a new record", async () => {
+    const store = new InMemoryAuthoritativeSlotStore<TestState>();
+    // A store that trims or defers its index hands back a new record holding the same entries.
+    const republishing: typeof store = Object.assign(Object.create(store) as typeof store, {
+      transact: <T>(...args: Parameters<typeof store.transact<T>>) => store.transact<T>(
+        args[0], args[1], async (current) => {
+          const completed = await args[2](current);
+          return completed.record === undefined || completed.record === current
+            ? completed
+            : { ...completed, record: { ...completed.record, receipts: new Map(completed.record.receipts) } };
+        },
+      ),
+    });
+    const service = new AuthoritativeGameService({ pack, reducer, store: republishing });
+    await service.execute("player-a", "slot-1", command(
+      "command_create_0001", 0, { type: "slot.create", starterElement: "Water" },
+    ));
+    let envelopeReads = 0;
+    await store.transact("player-a", "slot-1", async (current) => {
+      if (current === undefined) throw new Error("test slot missing");
+      const receipts = new Map(current.receipts);
+      const stored = receipts.get("command_create_0001");
+      if (stored === undefined) throw new Error("test receipt missing");
+      receipts.set("command_create_0001", {
+        ...stored,
+        get canonicalEnvelope() { envelopeReads += 1; return stored.canonicalEnvelope; },
+      });
+      return { record: { ...current, receipts }, value: undefined };
+    });
+
+    await service.execute("player-a", "slot-1", command(
+      "command_nav_forest_1", 1, { type: "world.navigate", targetPoiId: "Forest" }, "decision-1",
+    ));
+    const afterFirstValidation = envelopeReads;
+    await service.execute("player-a", "slot-1", command(
+      "command_nav_city_001", 2, { type: "world.navigate", targetPoiId: "First_City" }, "decision-2",
+    ));
+    await service.bootstrap("player-a", "slot-1");
+    expect(afterFirstValidation).toBeGreaterThan(0);
+    expect(envelopeReads).toBe(afterFirstValidation);
+  });
+
   it("rejects command-id reuse with a different body before revision or RNG work", async () => {
     const service = new AuthoritativeGameService({ pack, reducer });
     await service.execute("player-a", "slot-1", command(
