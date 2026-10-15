@@ -72,6 +72,7 @@ async function runBattle({
           assetName: el.dataset.assetName,
           loop: el.loop,
           paused: el.paused,
+          currentTime: el.currentTime,
         }));
     },
     [playerLevel, enemyLevel, playerCount],
@@ -271,6 +272,15 @@ async function runBattle({
   await page.screenshot({ path: path.join(outputDir, `${label}-end.png`), timeout: 120_000 });
 
   const finalMusic = await music();
+  if (expectedPopup === "xpAward") {
+    // A buffered track reports `paused: false` from the moment play() is called, before its
+    // decode finishes, so prove the jingle is actually sounding: its position must advance in real
+    // time (the AudioContext clock is not the deterministic ticker).
+    await page.waitForTimeout(800);
+    const jingle = (await music()).find((el) => /Win1\.mp3$/.test(el.assetName));
+    assert(jingle, `${label}: Win1 was never created`);
+    assert(jingle.currentTime > 0.2, `${label}: Win1 is not playing: ${JSON.stringify(jingle)}`);
+  }
   const [actionButton] = snapshot.postBattleButtons;
   assert(actionButton, `${label}: post-battle popup did not expose its action button`);
 

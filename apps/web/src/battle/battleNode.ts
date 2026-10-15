@@ -2708,6 +2708,11 @@ export class BattleNode {
     this.postBattleParty = { batting, bench };
     this.pendingLevelUpPages = levelUpPages(this.game.strings, levelUpEntries);
 
+
+    // restarts Win1 at the same instant and draws `arc4random() % 1` again, so keep the draw
+
+    if (this.pendingLevelUpPages.length > 0) this.playMusicTrack("Win", 1, false);
+
     // Native performAwardLogic constructs and shows the XP popup before beginEvolve can request
     // any evolved renderable. Start the browser-only fetch concurrently, but never await it on the
     // Win1/XP-screen critical path. If the player closes unusually quickly, runEvolveChain awaits
