@@ -32,14 +32,14 @@ export interface RateLimitDecision {
 }
 
 interface Bucket {
-  tokens: number;
+  creditMs: number;
   updatedAt: number;
 }
 
 const DEFAULT_MAX_TRACKED_KEYS = 10_000;
 
 export class RateLimiter {
-  private readonly refillPerMs: number;
+  private readonly tokenIntervalMs: number;
   private readonly burst: number;
   private readonly maxTrackedKeys: number;
   private readonly now: () => number;
@@ -54,7 +54,7 @@ export class RateLimiter {
     if (!Number.isFinite(options.burst) || options.burst <= 0) {
       throw new Error("rate limit burst must be a positive number");
     }
-    this.refillPerMs = options.perMinute / 60_000;
+    this.tokenIntervalMs = 60_000 / options.perMinute;
     this.burst = options.burst;
     this.maxTrackedKeys = options.maxTrackedKeys ?? DEFAULT_MAX_TRACKED_KEYS;
     this.now = options.now ?? Date.now;
@@ -64,21 +64,23 @@ export class RateLimiter {
   take(key: string): RateLimitDecision {
     const now = this.now();
     const existing = this.buckets.get(key);
-    const bucket: Bucket = existing ?? { tokens: this.burst, updatedAt: now };
+    // Keep credit in time units: fractional token refills can leave a full cooldown just below
+    // one token, rejecting a caller who waited exactly as long as Retry-After told them to.
+    const bucket: Bucket = existing ?? { creditMs: this.burst * this.tokenIntervalMs, updatedAt: now };
     if (existing !== undefined) {
       const elapsed = Math.max(0, now - existing.updatedAt);
-      bucket.tokens = Math.min(this.burst, existing.tokens + elapsed * this.refillPerMs);
+      bucket.creditMs = Math.min(this.burst * this.tokenIntervalMs, existing.creditMs + elapsed);
       bucket.updatedAt = now;
 
       this.buckets.delete(key);
     }
 
     let decision: RateLimitDecision;
-    if (bucket.tokens >= 1) {
-      bucket.tokens -= 1;
+    if (bucket.creditMs >= this.tokenIntervalMs) {
+      bucket.creditMs -= this.tokenIntervalMs;
       decision = { allowed: true, retryAfterSeconds: 0 };
     } else {
-      const millisecondsUntilToken = (1 - bucket.tokens) / this.refillPerMs;
+      const millisecondsUntilToken = this.tokenIntervalMs - bucket.creditMs;
       decision = {
         allowed: false,
         retryAfterSeconds: Math.max(1, Math.ceil(millisecondsUntilToken / 1000)),
@@ -92,7 +94,6 @@ export class RateLimiter {
     return decision;
   }
 
-  /** Test/observability hook. */
   get trackedKeyCount(): number {
     return this.buckets.size;
   }

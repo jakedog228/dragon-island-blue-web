@@ -69,6 +69,18 @@ describe("RateLimiter", () => {
     expect(limiter.take("b").allowed).toBe(true);
   });
 
+  it("reports the exact retry delay after a fractional refill", () => {
+    let clock = 0;
+    const limiter = new RateLimiter({ perMinute: 0.2, burst: 1, now: () => clock });
+    expect(limiter.take("a").allowed).toBe(true);
+    clock = 100_000;
+    expect(limiter.take("a")).toEqual({ allowed: false, retryAfterSeconds: 200 });
+    clock = 299_000;
+    expect(limiter.take("a")).toEqual({ allowed: false, retryAfterSeconds: 1 });
+    clock = 300_000;
+    expect(limiter.take("a").allowed).toBe(true);
+  });
+
   describe("bounded key table", () => {
     it("evicts the least recently used key instead of growing without limit", () => {
       const limiter = new RateLimiter({ perMinute: 60, burst: 1, maxTrackedKeys: 3, now: () => 0 });
