@@ -12,7 +12,7 @@ const localRoot = path.join(root, "output/egg-recovery-service");
 const snapshotPath = process.env.DIB_EGG_RECOVERY_SAVE;
 assert(snapshotPath, "DIB_EGG_RECOVERY_SAVE must name a private, operator-supplied slot copy");
 const mode = process.argv[2] ?? "recovery";
-assert(["recovery", "catch"].includes(mode));
+assert(["recovery", "catch", "collection"].includes(mode));
 const url = process.env.DIB_GAME_URL ?? "http://127.0.0.1:15327";
 assert(["127.0.0.1", "localhost"].includes(new URL(url).hostname), "Local fixture service only");
 const sourceRecord = JSON.parse(fs.readFileSync(snapshotPath, "utf8").replace(/^\uFEFF/, ""));
@@ -70,6 +70,17 @@ if (mode === "catch") {
   run.catchRewardCollected = false;
   run.current.session.catchRewardCollected = false;
   for (const floor of run.cachedFloors) floor.session.catchRewardCollected = false;
+}
+if (mode === "collection") {
+  // Local-only complete Collector goal, for a delayed claim/back/close race.
+  delete state.pendingEgg;
+  delete state.dungeon;
+  state.location = { kind: "world", worldId: "World_1-1", poiId: "1-1_Turtorial_Hut_3" };
+  state.world = { ...state.world, worldId: "World_1-1", currentPoiId: "1-1_Turtorial_Hut_3",
+    lastTownId: "First_City", occurrenceByPoi: {}, completedPoiIds: [], poiWins: {},
+    everCompletedPoiIds: [] };
+  for (const type of ["ShadowTiger", "Teddy", "Spikey"]) state.profile.highestCapturedLevels[type] = 5;
+  state.collectionClaims.claimedGoalIds = [];
 }
 record.state = official.parseOfficialGameStateV27(data, quests, state, { dungeonResources: source });
 record.projection = { ...reducer.projectPersistedState(record.state),

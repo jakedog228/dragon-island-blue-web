@@ -85,7 +85,7 @@ import {
   buildMonsterHatchMessageContent,
   showMonsterHatchPopup,
 } from "../ui/monsterHatchPopup.js";
-import type { Popup } from "../ui/popup.js";
+import { PopupHost, type Popup } from "../ui/popup.js";
 import { PartyEditorFlow } from "../world/partyEditorFlow.js";
 import { partyManagementShowsFirstUseTutorial } from "../world/partyEditorMath.js";
 import { MonsterpediaFlow } from "../world/monsterpediaFlow.js";
@@ -1393,6 +1393,13 @@ export class DungeonFeatureController<ShellMode extends string> {
     const unregisterKeyboard = this.host.keyboard.register(({ key }) => {
       if (this.host.scenes.current !== node) return false;
       if (key === "escape") {
+        if (PopupHost.for(node.notificationParent).inputDismissalBlocked) return true;
+        if (this.activeEggHatch !== undefined || this.eggPresentationDepth > 0 ||
+            this.host.authority?.egg.pendingEgg() !== undefined) {
+          PopupHost.for(node.notificationParent).dismissTop();
+          return true;
+        }
+        if (this.catchRewardPresentationDepth > 0) return true;
         if (sourceSceneFade !== undefined) return true;
         if (activePlotTutorial !== undefined) return true;
         if (activeTutorialMenu !== undefined) return activeTutorialMenu.requestBack();
@@ -2145,6 +2152,7 @@ export class DungeonFeatureController<ShellMode extends string> {
       flow = await EggHatchFlow.show({
         parent: node.notificationParent,
         owner: node.notificationOwner,
+        signal: node.lifecycleSignal,
         game: this.host.game,
         audio: this.host.audio,
         ticker: this.host.stage.app.ticker,

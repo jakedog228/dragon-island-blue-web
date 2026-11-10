@@ -1989,6 +1989,13 @@ export class WorldNode {
 
   private readonly handleKeyboardShortcut = ({ key }: KeyboardShortcut): boolean => {
     if (!this.keyboardActive || key !== "escape") return false;
+    // Escape must not dismiss a required Egg choice or retire the Store/Collection underneath
+    // a command that is still awaiting its response. Pointer completion remains available.
+    if (PopupHost.for(this.pointRoot).inputDismissalBlocked) return true;
+    if (this.activeEggHatch !== undefined || this.deps.authority?.egg.pendingEgg() !== undefined) {
+      PopupHost.for(this.pointRoot).dismissTop();
+      return true;
+    }
     if (this.activeCollection !== undefined) return this.activeCollection.requestBack();
     if (this.activePlotTutorial !== undefined) return true;
     if (this.activeTutorialMenu !== undefined) {
@@ -3001,6 +3008,7 @@ export class WorldNode {
     flow = await EggHatchFlow.show({
       parent: this.pointRoot,
       owner: this,
+      signal: this.lifecycle.signal,
       game: this.deps.game,
       audio: this.deps.audio,
       ticker: this.deps.stage.app.ticker,

@@ -332,6 +332,7 @@ async function boot(options: BootOptions = {}): Promise<void> {
   let modStartupDebugState: (() => unknown) | undefined;
   let defeatRecoveryDebugState: (() => unknown) | undefined;
   let externalEggHatch: EggHatchFlow | undefined;
+  const eggPresentationLifetime = new AbortController();
   let questNotificationHost: WorldNotificationHost | undefined;
   const pendingQuestNotifications: Array<
     GuildQuestNotificationState | LocalizedMessageNotificationState
@@ -604,6 +605,7 @@ async function boot(options: BootOptions = {}): Promise<void> {
     disposeStartupSequence?.();
     stopStartupModeSync();
     keyboard.dispose();
+    eggPresentationLifetime.abort();
     stage.destroy();
     host.replaceChildren();
     refreshRuntimeSettings();
@@ -1431,6 +1433,7 @@ async function boot(options: BootOptions = {}): Promise<void> {
       stage.root.addChild(shade);
       await tween(stage.app.ticker, SOURCE_BLACK_SCENE_FADE_HALF_MS, (t) => { shade.alpha = t; });
     }
+    eggPresentationLifetime.abort();
     dungeonFeature?.clear();
     scenes.clear("start");
     // Normally a no-op: `launchSlot` already retired the startup scenes. It is not a no-op if the
@@ -1499,6 +1502,7 @@ async function boot(options: BootOptions = {}): Promise<void> {
         decisionType: officialSlot.coordinator.projection.decision.type,
         hasDungeon: officialSlot.coordinator.projection.dungeon !== undefined,
       },
+      // Test-only stale-intent injection still enters the ordinary coordinator/admission path.
       officialCommand: (command: GameCommandV1) => submitOfficialCommand(command),
     };
   }
@@ -1964,6 +1968,7 @@ async function boot(options: BootOptions = {}): Promise<void> {
     const pending = authority.pendingEgg();
     if (pending === undefined || playerRuntime === undefined) return;
     const flow = await EggHatchFlow.show({
+      signal: eggPresentationLifetime.signal,
       parent: host.parent,
       owner: host.owner,
       game,
@@ -2359,6 +2364,7 @@ async function boot(options: BootOptions = {}): Promise<void> {
                 for (const reward of remaining) {
                   if (reward.kind === "egg" || reward.kind === "monsterEgg" || reward.kind === "repeatEgg") {
                     const flow = await EggHatchFlow.show({
+                      signal: eggPresentationLifetime.signal,
                       parent: battle.notificationParent,
                       owner: battle,
                       game,
@@ -2973,6 +2979,7 @@ async function boot(options: BootOptions = {}): Promise<void> {
                   for (const reward of remaining) {
                     if (reward.kind === "egg" || reward.kind === "monsterEgg" || reward.kind === "repeatEgg") {
                       const flow = await EggHatchFlow.show({
+                        signal: eggPresentationLifetime.signal,
                         parent: battle.notificationParent,
                         owner: battle,
                         game,
@@ -4408,10 +4415,12 @@ async function boot(options: BootOptions = {}): Promise<void> {
         );
       }
     }
-
-
-
-
+    // A resumed reward can retire this entire boot while awaiting player/network input.
+    if (eggPresentationLifetime.signal.aborted) return;
+    // A slot whose Egg continuation is still open admits nothing else
+    // (`assertOfficialGameV12CommandAdmitted`), so resuming the scene without resuming the hatch
+    // leaves the save unplayable. The flow re-enters at the phase the server recorded — nothing is
+    // rebuilt or re-rolled here, only presented and finished.
     if (officialSlot?.coordinator.projection.pendingEgg !== undefined) {
       // The continuation needs player input; the boot shade cannot wait for its completion.
       await revealRestoredScene();
@@ -4460,6 +4469,7 @@ async function boot(options: BootOptions = {}): Promise<void> {
       queueMicrotask(() => { throw error; });
     });
   }
+  if (eggPresentationLifetime.signal.aborted) return;
   checkpoint();
   // An active gameplay scene now owns SceneCoordinator.mode. Stop the shell-mode bridge before
   // finishTransition publishes the startup "complete" diagnostic.

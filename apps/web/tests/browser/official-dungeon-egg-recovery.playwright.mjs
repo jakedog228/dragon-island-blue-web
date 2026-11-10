@@ -14,8 +14,10 @@ assert(["127.0.0.1", "localhost"].includes(new URL(webUrl).hostname), "Local iso
 const mode = process.env.DIB_DISPLAY_MODE ?? "iphone";
 const scenario = process.env.DIB_EGG_SCENARIO ?? "recovery";
 const reloads = process.env.DIB_EGG_RELOADS !== "0";
+const fault = process.env.DIB_EGG_RECOVERY_FAULT ?? "none";
+assert(["none", "stale", "guard"].includes(fault));
 assert(["recovery", "catch"].includes(scenario));
-const output = path.join(root, `output/official-dungeon-egg-${scenario}-${mode}${reloads ? "" : "-live"}`);
+const output = path.join(root, `output/official-dungeon-egg-${scenario}-${mode}${reloads ? "" : "-live"}${fault === "none" ? "" : `-${fault}`}`);
 fs.mkdirSync(output, { recursive: true });
 const { loginToken } = JSON.parse(fs.readFileSync(path.join(root, "output/egg-recovery-test-account.json"), "utf8"));
 const browser = await chromium.launch({ channel: "chromium", headless: true,
@@ -23,8 +25,11 @@ const browser = await chromium.launch({ channel: "chromium", headless: true,
 const page = await browser.newPage({ viewport: mode === "iphone" ? { width: 844, height: 390 } : { width: 1024, height: 768 } });
 const capture = await createFrameCapture(page, output);
 const errors = [], commands = [], rejections = [];
-page.on("pageerror", error => errors.push(String(error)));
-page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+page.on("pageerror", error => errors.push(error.stack ?? String(error)));
+page.on("console", message => {
+  if (message.type() === "error" && !(fault === "stale" && message.text().includes("409") &&
+      message.location().url.endsWith("/commands"))) errors.push(message.text());
+});
 page.on("request", request => {
   if (new URL(request.url()).pathname.endsWith("/commands")) commands.push(request.postDataJSON().command.type);
 });
@@ -34,8 +39,18 @@ page.on("response", response => {
 await page.addInitScript(mode => {
   window.advanceTime = () => Promise.resolve();
   window.__DIB_TEST_WORLD_DEMO__ = true;
+  window.__DIB_TEST_SESSION_RESTARTS__ = true;
   localStorage.setItem("dib.portSettings.v1", JSON.stringify({ displayMode: mode, sound: 0, music: 0 }));
 }, mode);
+let injected = false;
+if (fault === "stale") await page.route("**/api/game/slots/*/commands", async route => {
+  if (!injected && route.request().postDataJSON().command.type === "egg.resolvePrize") {
+    injected = true;
+    await route.fulfill({ status:409, contentType:"application/json", body:JSON.stringify({error:{
+      code:"DECISION_STALE", message:"Injected stale decision", retryable:false, correlationId:"continuation-regression",
+    }}) });
+  } else await route.continue();
+});
 let snapshot, result;
 const read = async () => page.evaluate(() => {
   const state = JSON.parse(window.render_game_to_text());
@@ -123,7 +138,29 @@ try {
   assert(!commands.includes("dungeon.openTreasure"), "room treasure must wait for Egg decisions");
   if (scenario === "recovery") assert.equal(prize.shortType, "SerpentKnight");
   await waitNativeLabel(page, snapshot.egg.phase === "reward" && prize.kind === "monster" ? "popupButton:Keep" : "popupButton:No");
+  // Back is not an answer to a required saved choice, even with a parent Store/Collection open.
+  await page.keyboard.press("Escape"); await advance(300);
+  await waitNativeLabel(page, prize.kind === "monster" ? "popupButton:Keep" : "popupButton:No");
   await shot("prize-before-treasure.png");
+  if (fault === "guard") {
+    await page.evaluate(() => {
+      window.__oldEggApp = window.__PIXI_APP__;
+      void window.__DIB_TEST_RESTART_SESSION__.officialCommand({type:"dungeon.openTreasure",treasureId:"stale-intent"})
+        .catch(error => { window.__guardResult = error.name; });
+    });
+    await page.getByRole("heading",{name:"Finish your saved choice"}).waitFor();
+    assert(!commands.includes("dungeon.openTreasure"), "preflight must refuse before transport");
+    await page.getByRole("button",{name:"Continue",exact:true}).click();
+    await page.waitForFunction(() => window.__PIXI_APP__ !== window.__oldEggApp);
+    await wait(s => s.egg?.phase === "reward", "guarded saved-choice recovery");
+  }
+  if (fault === "stale") {
+    await page.evaluate(() => { window.__oldEggApp = window.__PIXI_APP__; });
+    await tap("popupButton:Keep");
+    await page.waitForFunction(() => window.__PIXI_APP__ !== window.__oldEggApp);
+    await wait(s => s.egg?.phase === "reward", "startup reconciliation preserves imported content");
+    assert(injected);
+  }
   if (snapshot.egg.phase === "reward" && prize.kind === "monster") await tap("popupButton:Keep");
   await wait(s => s.egg?.phase === "question", "repeat decision");
   // Repeat/finish is another persisted phase that must survive reload without duplicate awards.
@@ -131,6 +168,8 @@ try {
     await launch(true);
     await wait(s => s.egg?.phase === "question", "settled Egg reload");
   }
+  await waitNativeLabel(page, "popupButton:No");
+  await page.keyboard.press("Escape"); await advance(300);
   await waitNativeLabel(page, "popupButton:No");
   assert(!commands.includes("dungeon.openTreasure"));
   await shot("repeat-decision.png");
@@ -148,10 +187,10 @@ try {
   await tap("popupButton:Take All");
   await wait(s => commands.includes("dungeon.openTreasure") && !s.pendingAction && !s.lootProvider && s.started, "treasure and startup complete");
   assert(commands.indexOf("egg.finish") < commands.indexOf("dungeon.openTreasure"));
-  assert.equal(commands.filter(c => c === "egg.resolvePrize").length, 1, "prize settled exactly once across reload");
+  assert.equal(commands.filter(c => c === "egg.resolvePrize").length, fault === "stale" ? 2 : 1, "prize settled exactly once across reload (plus the injected refusal)");
   assert.equal(commands.filter(c => c === "egg.finish").length, 1);
   assert.equal(commands.filter(c => c === "dungeon.openTreasure").length, 1);
-  assert.deepEqual(errors, []); assert.deepEqual(rejections, []);
+  assert.deepEqual(errors, []); assert.deepEqual(rejections, fault === "stale" ? [409] : []);
   await shot("recovered-dungeon.png");
   for (let i = 0; i < 4 && (await read()).floorDetectionChat; i++) {
     await advance(800); await page.keyboard.press("Enter"); await advance(300);
@@ -162,9 +201,9 @@ try {
   await page.keyboard.press("s");
   await wait(s => s.currentRoomId !== room && !s.locked, "ordinary movement after recovery");
   assert(commands.includes("dungeon.selectRoom"));
-  assert.deepEqual(errors, []); assert.deepEqual(rejections, []);
+  assert.deepEqual(errors, []); assert.deepEqual(rejections, fault === "stale" ? [409] : []);
   await shot("movement-after-recovery.png");
-  result = { passed: true, scenario, mode, reloads, prize, commands, errors, rejections };
+  result = { passed: true, scenario, mode, reloads, fault, prize, commands, errors, rejections };
 } catch (error) {
   result = { passed: false, scenario, mode, error: String(error.stack ?? error), commands, errors, rejections };
   process.exitCode = 1;

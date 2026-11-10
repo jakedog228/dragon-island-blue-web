@@ -121,6 +121,8 @@ const PRESENTATION_RNG: Rng = Object.freeze({
 export interface EggHatchFlowOptions {
   readonly parent: Container;
   readonly owner: object;
+  /** Retire presentation before its scene/application destroys the ticker. */
+  readonly signal?: AbortSignal;
   readonly game: LoadedGame;
   readonly audio: AudioPlayer;
   readonly ticker: Ticker;
@@ -255,6 +257,16 @@ export class EggHatchFlow {
     this.root.on("pointerupoutside", this.pointerEnded);
     // Native implements no ccTouchCancelled:. Clearing ownership without release preserves that.
     this.root.on("pointercancel", this.pointerCancelled);
+    if (opts.signal?.aborted) {
+      // A delayed caller can arrive after the whole app (including its ticker/root) retired.
+      // Nothing was mounted or subscribed yet, so finish without touching those dead owners.
+      this.closed = true;
+      this.root.destroy({ children: true });
+      this.resolveFinished();
+      opts.onClose?.();
+    } else {
+      opts.signal?.addEventListener("abort", this.onAbort, { once: true });
+    }
   }
 
   static async show(opts: EggHatchFlowOptions): Promise<EggHatchFlow> {
@@ -273,8 +285,13 @@ export class EggHatchFlow {
       parent,
       ...(scriptedProviders === undefined ? {} : { scriptedProviders }),
     });
-    await flow.enter();
-    return flow;
+    try {
+      await flow.enter();
+      return flow;
+    } catch (error) {
+      flow.dispose();
+      throw error;
+    }
   }
 
   /**
@@ -283,6 +300,7 @@ export class EggHatchFlow {
    * resumed repeat question is popups alone in the source too.
    */
   private async enter(): Promise<void> {
+    if (this.closed) return;
     const entry = this.session.entry;
     if (entry.phase === "spin") {
       await this.beginSpin();
@@ -343,9 +361,13 @@ export class EggHatchFlow {
     };
   }
 
+  private readonly onAbort = (): void => { this.dispose(); };
+
   dispose(): void {
     if (this.closed) return;
     this.closed = true;
+    this.opts.signal?.removeEventListener("abort", this.onAbort);
+    PopupHost.for(this.opts.parent).dismissOwnedBy(this);
     this.opts.ticker.remove(this.tick);
     this.opts.ticker.remove(this.tickFeedPicker);
     this.resolveFeedPicker?.();
@@ -370,6 +392,7 @@ export class EggHatchFlow {
   }
 
   private async renderSpin(spin: EggHatchSpin): Promise<void> {
+    if (this.closed) return;
     this.phase = "rolling";
     this.selectedPrize = undefined;
     this.activePointer = undefined;
@@ -387,6 +410,7 @@ export class EggHatchFlow {
     this.reel = new EggReel(spin.pool.reel.length, PRESENTATION_RNG);
     this.reelState = this.reel.state();
     await this.rebuildReel(spin.pool);
+    if (this.closed) return;
     this.opts.parent.addChild(this.root);
     this.previewStarAnimationStarts.splice(0).forEach((start) => start());
     this.opts.audio.lockMusic("Casino");
@@ -428,6 +452,7 @@ export class EggHatchFlow {
         assets.atlas("InventoryItemFrames-hd"),
         assets.sprite("largeRarityStar-hd"),
       ]);
+    if (this.closed) return;
 
     const background = pointSprite(backgroundTexture);
     background.label = "eggHatch:background";
@@ -455,6 +480,10 @@ export class EggHatchFlow {
       root.addChild(display);
       return { prize, root };
     }));
+    if (this.closed) {
+      for (const { root } of built) root.destroy({ children: true });
+      return;
+    }
     this.entries = Object.freeze(built);
     for (const { root } of this.entries) this.root.addChild(root);
 
@@ -466,7 +495,7 @@ export class EggHatchFlow {
     this.root.addChild(arrow);
 
     await this.addPrizePreviews(pool, largeStar);
-    this.applyReelLayout();
+    if (!this.closed) this.applyReelLayout();
   }
 
   private async buildProviderDisplay(prize: EggHatchPrize, inventory: Spritesheet): Promise<Container> {
@@ -518,6 +547,10 @@ export class EggHatchFlow {
       this.previewMonsters.map((shortType) =>
         this.buildMonsterPreview(shortType, largeStar, "ordinary")),
     );
+    if (this.closed) {
+      for (const preview of previews) preview.destroy({ children: true });
+      return;
+    }
     const previewLayouts = eggPreviewEntryLayouts(
       previews.map((preview) => ({ w: preview.width, h: preview.height })),
       DISPLAY_MODE,
@@ -531,6 +564,10 @@ export class EggHatchFlow {
       prize.kind === "monster" && prize.prizeMonster);
     if (guaranteed?.kind === "monster") {
       const preview = await this.buildMonsterPreview(guaranteed.shortType, largeStar, "prize");
+      if (this.closed) {
+        preview.destroy({ children: true });
+        return;
+      }
       preview.position.set(
         this.layout.prizeCenter.x - preview.width / 2,
         this.layout.prizeCenter.y - preview.height / 2,
@@ -603,7 +640,7 @@ export class EggHatchFlow {
 
   private commitRelease(): void {
     const reel = this.reel;
-    if (reel === undefined || this.released || this.phase !== "rolling") return;
+    if (this.closed || reel === undefined || this.released || this.phase !== "rolling") return;
     if (this.frameIndex < EGG_REEL_MIN_HELD_FRAMES) return;
     this.released = true;
     this.releasedAtFrame = this.frameIndex;
@@ -732,9 +769,10 @@ export class EggHatchFlow {
   private async settleKeep(
     applyLocally: (joinedInstanceId?: string) => void,
   ): Promise<(() => void) | undefined> {
-    if (this.session.settlesAtPresentation) return () => { applyLocally(); };
+    if (this.closed) return undefined;
+    if (this.session.settlesAtPresentation) return () => { if (!this.closed) applyLocally(); };
     const mirror = await this.session.resolve({ kind: "keep" });
-    applyLocally(mirror.joinedInstanceId);
+    if (!this.closed) applyLocally(mirror.joinedInstanceId);
     return undefined;
   }
 
@@ -742,9 +780,10 @@ export class EggHatchFlow {
     prize: Extract<EggHatchPrize, { kind: "monster" }>,
   ): Promise<void> {
     const displayName = localizedRenderableName(this.opts.game.strings, [prize.shortType]);
-    let resolve!: (choice: "keep" | "feed") => void;
-    const choice = new Promise<"keep" | "feed">((done) => { resolve = done; });
+    let resolve!: (choice: "keep" | "feed" | undefined) => void;
+    const choice = new Promise<"keep" | "feed" | undefined>((done) => { resolve = done; });
     await showMonsterHatchPopup(this.popupEnvironment(), {
+      canDismiss: () => false,
       title: formatOne(localizedString(this.opts.game.strings, "WinPrizeTitleFormatKey"), displayName),
       content: buildMonsterHatchMessageContent(
         localizedString(this.opts.game.strings, "WonMonsterMessageKey"),
@@ -753,9 +792,11 @@ export class EggHatchFlow {
         { label: localizedString(this.opts.game.strings, "KeepKey"), onPress: () => resolve("keep") },
         { label: localizedString(this.opts.game.strings, "FeedToButtonKey"), onPress: () => resolve("feed") },
       ],
-      onDismiss: () => undefined,
+      onDismiss: () => resolve(undefined),
     });
-    if (await choice === "feed") {
+    const selected = await choice;
+    if (this.closed || selected === undefined) return;
+    if (selected === "feed") {
       await this.presentFeedPicker(prize, displayName);
       return;
     }
@@ -815,6 +856,7 @@ export class EggHatchFlow {
           if (!this.session.settlesAtPresentation) {
             await this.session.resolve({ kind: "feed", recipientInstanceId: instanceId });
           }
+          if (this.closed) return;
           if (!recipientWasFull) {
             this.opts.player.feedHatchedMonster(instanceId, prize.shortType, prize.level);
             this.opts.onStateChanged();
@@ -823,6 +865,7 @@ export class EggHatchFlow {
         })());
       },
       onClose: () => {
+        if (this.closed) return;
         this.feedPicker = undefined;
         this.opts.ticker.remove(this.tickFeedPicker);
         if (!selected) {
@@ -838,6 +881,10 @@ export class EggHatchFlow {
         resolve();
       },
     });
+    if (this.closed) {
+      node.destroy({ children: true });
+      return;
+    }
     this.opts.parent.addChild(node);
     this.feedPicker = node;
     this.opts.ticker.add(this.tickFeedPicker);
@@ -1018,6 +1065,7 @@ export class EggHatchFlow {
     messageOverride?: string,
     onPresent?: () => void,
   ): Promise<void> {
+    if (this.closed) return;
     this.phase = "question";
     const canRepeat = this.session.canRepeat();
     const result: { action: "again" | "done" } = { action: "done" };
@@ -1032,6 +1080,7 @@ export class EggHatchFlow {
       displayName,
     );
     await showMonsterHatchPopup(this.popupEnvironment(), {
+      canDismiss: () => false,
       title: localizedString(
         this.opts.game.strings,
         canRepeat ? "SpinAgainTitleKey" : "SpinFinishedTitleKey",
@@ -1051,6 +1100,7 @@ export class EggHatchFlow {
       onDismiss: resolve,
     });
     await dismissed;
+    if (this.closed) return;
     if (result.action !== "again") {
       // Clearing the continuation is what releases the slot; only a completed Egg does it.
       await this.session.finish();
@@ -1058,6 +1108,7 @@ export class EggHatchFlow {
       return;
     }
     const outcome = await this.session.repeat();
+    if (this.closed) return;
     if (outcome.kind === "unaffordable") {
       await runInsufficientFundsStoreHandoff({
         openStore: this.opts.openGoldStore,
@@ -1091,7 +1142,7 @@ export class EggHatchFlow {
       assets: this.opts.game.assets,
       scale9: this.opts.game.scale9,
       ticker: this.opts.ticker,
-      owner: this.opts.owner,
+      owner: this,
       zIndex: SLOT_DECORATION_Z + 2,
       sfx: {
         onButtonPress: () => this.opts.audio.playSfx("click"),
