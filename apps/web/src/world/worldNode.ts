@@ -3352,6 +3352,7 @@ export class WorldNode {
     });
     let flow!: CollectionFlow;
     flow = new CollectionFlow({
+      holdClaimPresentation: this.deps.authority !== undefined,
       catalog: this.deps.game.collectionCatalog,
       strings: this.deps.game.strings,
       // Online the adapter carries the authority-backed claim owner; offline the world's own

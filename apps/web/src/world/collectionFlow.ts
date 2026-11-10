@@ -1,3 +1,4 @@
+import { isCommandReconciliation } from "../authority/commandCoordinator.js";
 import { QuestCatalog, type CollectionGoalDefinition } from "@dib/gamedata/browser";
 import {
   emptyGuildQuestStateSnapshot,
@@ -95,6 +96,7 @@ export interface CollectionFlowPresentation {
     readonly rows: readonly CollectionFlowRowState[];
     readonly onSelect: (goalKey: string) => void;
     readonly onClose: () => void;
+    readonly canDismiss?: () => boolean;
   }): Promise<void>;
   installCompletedTint(goalKeys: readonly string[]): void;
   updateRows(rows: readonly CollectionFlowRowState[]): void;
@@ -111,6 +113,8 @@ export interface CollectionFlowPresentation {
 }
 
 export interface CollectionFlowOptions {
+  /** An Official claim owns its reward presentation until all saved choices finish. */
+  readonly holdClaimPresentation?: boolean;
   readonly catalog: ReadonlyMap<string, readonly CollectionGoalDefinition[]>;
   readonly strings: LocalizedStrings;
   readonly runtime: CollectionFlowRuntime;
@@ -310,6 +314,7 @@ export class PixiCollectionFlowPresentation implements CollectionFlowPresentatio
     readonly rows: readonly CollectionFlowRowState[];
     readonly onSelect: (goalKey: string) => void;
     readonly onClose: () => void;
+    readonly canDismiss?: () => boolean;
   }): Promise<void> {
     if (this.disposed) throw new Error("Collection presentation is disposed");
     if (this.basePopup !== undefined) throw new Error("Collection base menu is already mounted");
@@ -423,6 +428,7 @@ export class PixiCollectionFlowPresentation implements CollectionFlowPresentatio
       dismissOnTap: false,
       runScaleAction: false,
       owner: this.owner,
+      ...(options.canDismiss === undefined ? {} : { canDismiss: options.canDismiss }),
       onDismiss: () => {
         this.basePopup = undefined;
         if (!this.disposed) options.onClose();
@@ -442,7 +448,7 @@ export class PixiCollectionFlowPresentation implements CollectionFlowPresentatio
       if (!close.hitArea?.contains(point.x, point.y)) return;
       event.stopPropagation();
       this.options.onClick();
-      popup.dismiss();
+      popup.requestDismiss();
     });
     const cancelPointer = (event: FederatedPointerEvent): void => {
       claimedPointerIds.delete(event.pointerId);
@@ -593,10 +599,11 @@ export class CollectionFlow {
       rows: this.rows,
       onSelect: (goalKey) => {
         void this.activateGoal(goalKey).catch((error: unknown) => {
-          queueMicrotask(() => { throw error; });
+          if (!isCommandReconciliation(error)) queueMicrotask(() => { throw error; });
         });
       },
       onClose: () => this.dispose(),
+      canDismiss: () => this.options.holdClaimPresentation !== true || !this.invoking,
     });
     if (this.disposed) return;
     this.baseMounted = true;
@@ -643,6 +650,7 @@ export class CollectionFlow {
 
   requestBack(): boolean {
     if (this.disposed || !this.shown) return false;
+    if (this.options.holdClaimPresentation === true && this.invoking) return true;
     return this.options.presentation.requestBack();
   }
 
@@ -701,9 +709,8 @@ export class CollectionFlow {
         this.options.rng,
         this.options.allocateMonsterInstanceId,
       );
-      // Official claims round-trip to the authority, so the menu can be closed while one is in
-      // flight. The claim itself is already committed and mirrored by this point; only the
-      // presentation is abandoned, and touching a disposed presentation would throw.
+      // Forced scene retirement remains possible while an Official claim is in flight. The
+      // authority owns its committed result; a retired presenter must not mount the response.
       if (this.disposed) return;
       if (!result.ok) {
         if (result.reason === "already-claimed") {

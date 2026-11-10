@@ -1,3 +1,5 @@
+import { CommandStateResyncedError } from "../src/authority/commandCoordinator.js";
+import { RemoteGameAuthorityError } from "../src/authority/gameAuthorityClient.js";
 import type { CollectionGoalDefinition } from "@dib/gamedata/browser";
 import type { CollectionGoalProgress, PlayerReward, Rng } from "@dib/engine";
 import { describe, expect, it, vi } from "vitest";
@@ -7,6 +9,7 @@ import {
   createLocalCollectionDialogRuntime,
   createLocalCollectionAdapter,
   createOfficialCollectionAdapter,
+  type CollectionClaimResult,
   type CollectionFlowPresentation,
   type CollectionFlowRowState,
   type CollectionFlowRuntime,
@@ -66,6 +69,7 @@ class FakePresentation implements CollectionFlowPresentation {
   disposed = false;
   private onSelect: ((goalKey: string) => void) | undefined;
   private onClose: (() => void) | undefined;
+  private canDismiss: (() => boolean) | undefined;
   private chatDismiss: (() => void) | undefined;
 
   async mountBase(options: {
@@ -73,6 +77,7 @@ class FakePresentation implements CollectionFlowPresentation {
     readonly rows: readonly CollectionFlowRowState[];
     readonly onSelect: (goalKey: string) => void;
     readonly onClose: () => void;
+    readonly canDismiss?: () => boolean;
   }): Promise<void> {
     this.events.push("base");
     this.baseMounted = true;
@@ -80,6 +85,7 @@ class FakePresentation implements CollectionFlowPresentation {
     this.rows = options.rows;
     this.onSelect = options.onSelect;
     this.onClose = options.onClose;
+    this.canDismiss = options.canDismiss;
     this.baseVisible = true;
   }
 
@@ -122,7 +128,7 @@ class FakePresentation implements CollectionFlowPresentation {
       dismiss();
       return true;
     }
-    this.onClose?.();
+    if (this.canDismiss?.() !== false) this.onClose?.();
     return true;
   }
 
@@ -146,6 +152,62 @@ function strings(values: Record<string, string>): Readonly<Record<string, string
 }
 
 describe("CollectionFlow", () => {
+  it.each([false, true])("reports genuine claim faults but not reconciliation (resynced=%s)", async resynced => {
+    const error = resynced
+      ? new CommandStateResyncedError(new RemoteGameAuthorityError("DECISION_STALE", "stale", false))
+      : new Error("unexpected claim failure");
+    const definition = goal("Complete", []);
+    const presentation = new FakePresentation();
+    const flow = new CollectionFlow({ holdClaimPresentation: true,
+      catalog: new Map([["Base", [definition]]]), strings: strings({}),
+      runtime: { collectionGoalProgress: () => progress(definition, 100),
+        claimCollectionGoal: async () => { throw error; } },
+      rng: {} as Rng, allocateMonsterInstanceId: () => "unused", requestChatPresentation: () => false,
+      hatchEgg: async () => {}, presentation, onClose: () => {},
+    });
+    await flow.show("Base");
+    const queued = vi.spyOn(globalThis, "queueMicrotask").mockImplementation(() => {});
+    try {
+      presentation.select("Complete");
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+      expect(queued).toHaveBeenCalledTimes(resynced ? 0 : 1);
+      if (!resynced) expect(queued.mock.calls[0]![0]).toThrow(error);
+      expect(presentation.rewards).toHaveLength(0);
+      expect(flow.debugState.invoking).toBe(false);
+    } finally { queued.mockRestore(); flow.dispose(); }
+  });
+
+  it("keeps an Official claim owned through a slow response, loot, and the pending Egg", async () => {
+    const definition = goal("Complete", []);
+    let commit!: (result: CollectionClaimResult) => void;
+    let finishEgg!: () => void;
+    const response = new Promise<CollectionClaimResult>(resolve => { commit = resolve; });
+    const eggFinished = new Promise<void>(resolve => { finishEgg = resolve; });
+    const presentation = new FakePresentation();
+    const hatchEgg = vi.fn(() => eggFinished);
+    const onClose = vi.fn();
+    const flow = new CollectionFlow({ holdClaimPresentation: true,
+      catalog: new Map([["Base", [definition]]]), strings: strings({}),
+      runtime: { collectionGoalProgress: () => progress(definition, 100), claimCollectionGoal: () => response },
+      rng: {} as Rng, allocateMonsterInstanceId: () => "unused", requestChatPresentation: () => false,
+      hatchEgg, presentation, onClose,
+    });
+    await flow.show("Base");
+    presentation.select("Complete");
+    expect(flow.requestBack()).toBe(true);
+    presentation.requestBack(); // the presentation's own close path must also be held
+    expect(onClose).not.toHaveBeenCalled();
+    commit({ ok: true, progress: progress(definition,100,true), rewards: [{kind:"egg"}], applied: [], pendingEggs: ["silver"] });
+    await vi.waitFor(() => expect(hatchEgg).toHaveBeenCalledOnce());
+    expect(flow.requestBack()).toBe(true);
+    expect(onClose).not.toHaveBeenCalled();
+    finishEgg();
+    await vi.waitFor(() => expect(flow.debugState.invoking).toBe(false));
+    expect(presentation.rewards).toHaveLength(1);
+    flow.requestBack();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it("mounts authored rows, installs complete tint, then requests the intro chat", async () => {
     const incomplete = goal("First", ["FireCub"]);
     const complete = goal("Second", []);

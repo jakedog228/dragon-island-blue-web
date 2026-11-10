@@ -125,6 +125,8 @@ vi.mock("../src/ui/popup.js", async () => {
       }
       this.onDismiss?.();
     }
+
+    requestDismiss(): boolean { this.dismiss(); return true; }
   }
   return {
     Popup,
