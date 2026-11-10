@@ -181,7 +181,8 @@ export interface DungeonNodeDeps {
   ) => readonly DungeonRouteDescriptor[] | Promise<readonly DungeonRouteDescriptor[]>;
   readonly onWaypointTravel: (destination: DungeonRouteDescriptor) => void | Promise<void>;
   /** Native `CatchQuestDisplay show...` dispatch, after waypoint selection reports no popup. */
-  readonly onCatchQuest?: () => void;
+  /** Official reward decisions must finish before room-owned rewards may be claimed. */
+  readonly onCatchQuest?: () => void | Promise<void>;
   /** Native dungeon music request, after the name plate and before room `enterLogic`. */
   readonly onMusic?: () => void;
   /** Source `showTutorialForFlag:` claims this durable flag before presenting the popup. */
@@ -373,7 +374,7 @@ export class DungeonNode {
     const waypointShown = this.deps.allowWaypointSelection === true
       ? await this.openWaypoint(false, true)
       : false;
-    if (!waypointShown) this.deps.onCatchQuest?.();
+    const catchQuest = !waypointShown ? this.deps.onCatchQuest?.() : undefined;
     this.notifications.showNamePlate(
       formatDungeonLocalizedName(
         localizedRenderableName(this.deps.game.strings, [this.deps.definition.instanceName]),
@@ -384,7 +385,14 @@ export class DungeonNode {
       "upper-inset",
     );
     this.deps.onMusic?.();
-    const processing = this.processEntryActions(this.preparedEntryActions);
+    // Keep nameplate/music dispatch independent of popup construction. Only an Official
+    // claimable catch reward supplies a barrier: its Egg may require several player decisions,
+    // during which the authority admits no room/tutorial/treasure commands.
+    const processing = catchQuest === undefined
+      ? this.processEntryActions(this.preparedEntryActions)
+      : catchQuest.then(async () => {
+          if (!this.lifecycle.disposed) await this.processEntryActions(this.preparedEntryActions);
+        });
     // enterLogic's registration/tutorial/encounter scheduling is synchronous in the source.
     // Let this async port reach its first presentation wait, then perform the later floor scan
     // without waiting for a popup, loot provider, or battle transition to finish.

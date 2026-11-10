@@ -425,6 +425,7 @@ export class DungeonFeatureController<ShellMode extends string> {
    *  round-trips between its popups. Room input is refused throughout: the hatch popups are modal
    *  in the source, and online a room command would race the pending Egg continuation. */
   private eggPresentationDepth = 0;
+  private catchRewardPresentationDepth = 0;
   private eggMonsterSequence = 0;
   private activeLocalTerminal: LocalDungeonTerminal | undefined;
   private readonly localTerminalContinuation = new LocalDungeonTerminalContinuation();
@@ -1095,9 +1096,12 @@ export class DungeonFeatureController<ShellMode extends string> {
         if (this.host.scenes.current !== node) return;
         const changedCatchQuest = run.takeChangedCatchQuestProgress();
         if (changedCatchQuest === undefined) return;
-        // Native dispatches CatchQuestDisplay and immediately continues into the name plate and
-        // music calls. Popup construction/pop-in is detached but remains owned by this node.
-        void this.showCatchQuest(node, changedCatchQuest)
+        const presentation = this.showCatchQuest(node, changedCatchQuest);
+        // Nameplate/music still dispatch immediately. Online catch rewards own an exclusive
+        // command continuation, so room entry must wait through their hatch before opening loot.
+        if (this.host.authority !== undefined && changedCatchQuest.complete &&
+            !changedCatchQuest.rewardCollected) return presentation;
+        void presentation
           .catch((error: unknown) => { queueMicrotask(() => { throw error; }); });
       },
       onMusic: notifyDungeonMusic,
@@ -1152,7 +1156,8 @@ export class DungeonFeatureController<ShellMode extends string> {
       isCollectionMonsterEligible: (shortType, extraLivingArguments) =>
         extraLivingArguments?.capturable !== false &&
         this.host.game.gd.monsterByShortType(shortType).category !== "Summon",
-      isInputBlocked: () => menuActionPending || this.eggPresentationDepth > 0,
+      isInputBlocked: () => menuActionPending || this.eggPresentationDepth > 0 ||
+        this.catchRewardPresentationDepth > 0,
       onMenu: async () => {
         if (
           activeMenu !== undefined ||
@@ -1501,6 +1506,11 @@ export class DungeonFeatureController<ShellMode extends string> {
       await node.prepareStart(initialActions);
       await entry.onSceneReady();
     }
+    // Resume committed rewards before start() can construct a room loot card or dispatch a
+    // waypoint/tutorial command. In a cold restore onSceneReady above has already lifted the
+    // boot shade, so the retained prize choices are visible and usable while we await them.
+    await this.presentPendingOfficialEgg(node);
+    if (node.lifecycleSignal.aborted) return node;
     await node.start(initialActions);
 
 
@@ -1639,64 +1649,72 @@ export class DungeonFeatureController<ShellMode extends string> {
     node: DungeonNode,
     progress: ReturnType<DungeonRuntimeController["catchQuestProgress"]>,
   ): Promise<void> {
-    await showDungeonCatchQuestDisplay({
-      parent: node.notificationParent,
-      owner: node.notificationOwner,
-      game: this.host.game,
-      audio: this.host.audio,
-      ticker: this.host.stage.app.ticker,
-      definition: this.requireRun().definition,
-      progress,
-      onClaim: async () => {
-        const run = this.requireRun();
-        if (this.host.authority !== undefined) {
-          const loot = run.claimCatchQuestReward();
-          const result = await this.host.authority.submit({
-            type: "dungeon.claimCatchReward",
-          });
-          this.host.authority.adoptProjection();
-          if (loot.length > 0) {
-            await showDungeonLootManagement({
-              parent: node.notificationParent,
-              owner: node.notificationOwner,
-              game: this.host.game,
-              audio: this.host.audio,
-              ticker: this.host.stage.app.ticker,
-            }, loot, () => {});
-          }
-          await this.presentPendingOfficialEgg(node);
-          return;
-        }
-        const loot = run.claimCatchQuestReward();
-        // Source writes dungeon.instanceName into UserSavedData.catchQuestsDone after invoking the
-        // loot provider. The runtime has already made the popup one-shot; persist the same identity
-        // before waiting for the nested web modal to close.
-        if (run.catchQuestProgress()?.rewardCollected === true) {
-          this.host.player().profile.completeCatchQuest(run.definition.instanceName);
-        }
-        if (loot.length === 0) {
-          this.host.checkpoint();
-          return;
-        }
-        await showDungeonLootManagement({
-          parent: node.notificationParent,
-          owner: node.notificationOwner,
-          game: this.host.game,
-          audio: this.host.audio,
-          ticker: this.host.stage.app.ticker,
-        }, loot, async (remaining) => {
-          for (const reward of remaining) {
-            if (reward.kind === "egg" || reward.kind === "monsterEgg" || reward.kind === "repeatEgg") {
-              await this.presentDungeonEggs(node, [reward]);
-            } else {
-              this.awardLoot([reward]);
-              this.host.checkpoint();
+    const waitForCompletion = this.host.authority !== undefined &&
+      progress?.complete === true && !progress.rewardCollected;
+    if (waitForCompletion) this.catchRewardPresentationDepth++;
+    try {
+      await showDungeonCatchQuestDisplay({
+        parent: node.notificationParent,
+        owner: node.notificationOwner,
+        game: this.host.game,
+        audio: this.host.audio,
+        ticker: this.host.stage.app.ticker,
+        definition: this.requireRun().definition,
+        progress,
+        waitForCompletion,
+        onClaim: async () => {
+          const run = this.requireRun();
+          if (this.host.authority !== undefined) {
+            const loot = run.claimCatchQuestReward();
+            const result = await this.host.authority.submit({
+              type: "dungeon.claimCatchReward",
+            });
+            this.host.authority.adoptProjection();
+            if (loot.length > 0) {
+              await showDungeonLootManagement({
+                parent: node.notificationParent,
+                owner: node.notificationOwner,
+                game: this.host.game,
+                audio: this.host.audio,
+                ticker: this.host.stage.app.ticker,
+              }, loot, () => {});
             }
+            await this.presentPendingOfficialEgg(node);
+            return;
           }
-        });
-        this.host.checkpoint();
-      },
-    });
+          const loot = run.claimCatchQuestReward();
+          // Source writes dungeon.instanceName into UserSavedData.catchQuestsDone after invoking the
+          // loot provider. The runtime has already made the popup one-shot; persist the same identity
+          // before waiting for the nested web modal to close.
+          if (run.catchQuestProgress()?.rewardCollected === true) {
+            this.host.player().profile.completeCatchQuest(run.definition.instanceName);
+          }
+          if (loot.length === 0) {
+            this.host.checkpoint();
+            return;
+          }
+          await showDungeonLootManagement({
+            parent: node.notificationParent,
+            owner: node.notificationOwner,
+            game: this.host.game,
+            audio: this.host.audio,
+            ticker: this.host.stage.app.ticker,
+          }, loot, async (remaining) => {
+            for (const reward of remaining) {
+              if (reward.kind === "egg" || reward.kind === "monsterEgg" || reward.kind === "repeatEgg") {
+                await this.presentDungeonEggs(node, [reward]);
+              } else {
+                this.awardLoot([reward]);
+                this.host.checkpoint();
+              }
+            }
+          });
+          this.host.checkpoint();
+        },
+      });
+    } finally {
+      if (waitForCompletion) this.catchRewardPresentationDepth--;
+    }
   }
 
 

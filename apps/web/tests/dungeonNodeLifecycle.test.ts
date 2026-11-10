@@ -409,7 +409,7 @@ async function createProductionDungeonNode(
       return [];
     },
     onWaypointTravel: vi.fn(),
-    onCatchQuest: () => events.push("catch"),
+    onCatchQuest: () => { events.push("catch"); },
     onMusic: () => events.push("music"),
     claimTutorialFlag: () => false,
     claimFloorPresence: () => false,

@@ -116,6 +116,7 @@ function dungeonControllerHarness(
     readonly fidelityRng?: DungeonFeatureHost<"shell">["fidelityRng"];
     readonly rooms?: readonly unknown[];
     readonly advanceTweens?: boolean;
+    readonly authority?: DungeonFeatureHost<"shell">["authority"];
   } = {},
 ) {
   const audio = { playMusic: vi.fn(), requestMusic: AudioPlayer.prototype.requestMusic };
@@ -176,6 +177,7 @@ function dungeonControllerHarness(
     onDefeat: () => undefined,
     onMainMenu: () => undefined,
     onPresentationChange: () => undefined,
+    ...(options.authority === undefined ? {} : { authority: options.authority }),
   } as unknown as DungeonFeatureHost<"shell">;
   const controller = new DungeonFeatureController<"shell">(host);
   vi.spyOn(DungeonNode, "create").mockImplementation(async (deps) => {
@@ -194,10 +196,90 @@ function dungeonControllerHarness(
     }) => Promise<void>;
   };
   privateController.run = run;
-  return { audio, checkpoint, privateController };
+  return { audio, checkpoint, privateController, controller };
 }
 
 describe("Dungeon music transition timing", () => {
+  it("waits for an Official catch reward before room actions while keeping music and nameplate immediate", async () => {
+    const reward = deferred<void>();
+    const events: string[] = [];
+    const { node, namePlate } = dungeonNodeHarness({
+      onCatchQuest: () => { events.push("catch"); return reward.promise; },
+      onMusic: () => { events.push("music"); },
+    });
+    namePlate.mockImplementation(() => events.push("nameplate"));
+    const process = vi.spyOn(node as any, "processEntryActions").mockImplementation(async () => {
+      events.push("room actions");
+    });
+    const start = node.start();
+    await vi.waitFor(() => expect(events).toEqual(["catch", "nameplate", "music"]));
+    expect(process).not.toHaveBeenCalled();
+    reward.resolve();
+    await start;
+    expect(events).toEqual(["catch", "nameplate", "music", "room actions"]);
+    node.destroy();
+  });
+
+  it("does not dispatch room actions after a failed or disposed catch reward", async () => {
+    for (const disposed of [false, true]) {
+      const reward = deferred<void>();
+      const { node } = dungeonNodeHarness({
+        onCatchQuest: () => disposed ? reward.promise : Promise.reject(new Error("claim failed")),
+      });
+      const process = vi.spyOn(node as any, "processEntryActions");
+      const start = node.start();
+      if (disposed) {
+        await Promise.resolve();
+        node.destroy();
+        reward.resolve();
+        await start;
+      } else {
+        await expect(start).rejects.toThrow("claim failed");
+        node.destroy();
+      }
+      expect(process).not.toHaveBeenCalled();
+    }
+  });
+
+  it("resumes a pending Egg after scene reveal and before any dungeon start actions", async () => {
+    const reward = deferred<void>();
+    const events: string[] = [];
+    const { controller, privateController } = dungeonControllerHarness(() => undefined);
+    vi.spyOn(controller as any, "presentPendingOfficialEgg").mockImplementation(async () => {
+      events.push("egg"); await reward.promise;
+    });
+    const nodeStart = vi.spyOn(DungeonNode.prototype, "start").mockImplementation(async () => {
+      events.push("room start");
+    });
+    const start = privateController.startDungeonScene({ kind: "restore",
+      onSceneReady: async () => { events.push("revealed"); },
+    } as any);
+    await vi.waitFor(() => expect(events).toEqual(["revealed", "egg"]));
+    expect(nodeStart).not.toHaveBeenCalled();
+    reward.resolve();
+    await start;
+    expect(events).toEqual(["revealed", "egg", "room start"]);
+  });
+
+  it("holds Official catch-reward input and room actions through the full display completion", async () => {
+    const reward = deferred<void>();
+    catchQuestHarness.show.mockReturnValue(reward.promise);
+    const { privateController } = dungeonControllerHarness(() => ({
+      complete: true, rewardCollected: false, captured: ["Slime"], required: ["Slime"],
+    }), { authority: { egg: { pendingEgg: () => undefined } } as any });
+    const process = vi.spyOn(DungeonNode.prototype as any, "processEntryActions");
+    const start = privateController.startDungeonScene({ kind: "restore" });
+    await vi.waitFor(() => expect(catchQuestHarness.show).toHaveBeenCalledOnce());
+    expect(catchQuestHarness.show.mock.calls[0]![0].waitForCompletion).toBe(true);
+    const deps = vi.mocked(DungeonNode.create).mock.calls[0]![0];
+    expect(deps.isInputBlocked?.()).toBe(true);
+    expect(process).not.toHaveBeenCalled();
+    reward.resolve();
+    await start;
+    expect(deps.isInputBlocked?.()).toBe(false);
+    expect(process).toHaveBeenCalledOnce();
+  });
+
   it("uses real DungeonNode.start order and does not await deferred catch-quest construction", async () => {
     const events: string[] = [];
     const catchQuest = deferred<void>();
@@ -239,7 +321,7 @@ describe("Dungeon music transition timing", () => {
     const { node, namePlate } = dungeonNodeHarness({
       allowWaypointSelection: true,
       onWaypoint: () => [{ typeName: "Test", sourceFile: "Dungeon_Test.plist", floor: 2 }],
-      onCatchQuest: () => events.push("catch-quest dispatch"),
+      onCatchQuest: () => { events.push("catch-quest dispatch"); },
       onMusic: () => events.push("music"),
     });
     namePlate.mockImplementation(() => events.push("name plate"));

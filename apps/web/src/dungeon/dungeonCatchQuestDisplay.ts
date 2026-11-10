@@ -68,6 +68,8 @@ export interface DungeonCatchQuestDisplayOptions {
   readonly definition: DungeonDefinition;
   readonly progress: DungeonCatchQuestProgress | undefined;
   readonly onClaim: () => void | Promise<void>;
+  /** Online room entry waits through dismissal AND the resulting authoritative reward flow. */
+  readonly waitForCompletion?: boolean;
 }
 
 /** Source `CatchQuestDisplay` modal, including its claim-on-close completion behavior. */
@@ -148,11 +150,24 @@ export async function showDungeonCatchQuestDisplay(
   let popup: Popup | undefined;
   let claiming = false;
   let claimRequestedBeforeReady = false;
+  let claimRun: Promise<void> | undefined;
+  let resolveDismissed!: () => void;
+  const dismissed = new Promise<void>((resolve) => { resolveDismissed = resolve; });
   const finishClaim = async (): Promise<void> => {
     popup?.dismiss();
     if (claimable) await options.onClaim();
   };
-  const claimOrClose = async (): Promise<void> => {
+  const startClaim = (): void => {
+    claimRun = finishClaim();
+    // Observe event-handler failures immediately. The waiting Official caller receives the
+    // original rejection below; detached Offline presentation retains its fail-loud behavior.
+    void claimRun.catch((error: unknown) => {
+      if (options.waitForCompletion !== true && !claimRequestedBeforeReady) {
+        queueMicrotask(() => { throw error; });
+      }
+    });
+  };
+  const claimOrClose = (): void => {
     if (claiming) return;
     claiming = true;
     // `Popup.show()` mounts the interactive content before its 0.2s pop-in promise resolves. A
@@ -164,7 +179,7 @@ export async function showDungeonCatchQuestDisplay(
       claimRequestedBeforeReady = true;
       return;
     }
-    await finishClaim();
+    startClaim();
   };
   if (claimable) {
     chest.on("pointertap", (event) => {
@@ -210,9 +225,19 @@ export async function showDungeonCatchQuestDisplay(
     onPresent: () => {
       flash?.start();
     },
-    onDismiss: () => flash?.destroy(),
+    onDismiss: () => {
+      flash?.destroy();
+      resolveDismissed();
+    },
   });
-  if (claimRequestedBeforeReady) await finishClaim();
+  if (claimRequestedBeforeReady) startClaim();
+  if (options.waitForCompletion === true) {
+    await dismissed;
+    await claimRun;
+  } else if (claimRequestedBeforeReady) {
+    // Preserve the existing Offline early-tap path: the caller already owns this claim.
+    await claimRun;
+  }
 }
 
 async function showMessagePopup(

@@ -651,7 +651,7 @@ describe("Dungeon first-use tutorial authority ownership", () => {
       player: () => ({ party: {}, profile }), game: {}, audio: {}, content: { hasDungeonCapability: true }, scenes,
       stage: { app: { ticker: { add: vi.fn(), remove: vi.fn() } } },
       keyboard: { register: vi.fn(() => vi.fn()) }, checkpoint: vi.fn(),
-      authority: { claimTutorialFlag: authorityClaim },
+      authority: { claimTutorialFlag: authorityClaim, egg: { pendingEgg: () => undefined } },
     } as unknown as DungeonFeatureHost<"shell">) as unknown as {
       run: unknown; startDungeonScene: (entry: object) => Promise<unknown>;
     };
