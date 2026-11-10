@@ -216,6 +216,7 @@ import {
 import { arenaExitDisposition } from "./player/arenaExit.js";
 import type { ScenarioRuntime } from "./debug/scenarioMode.js";
 import { RemoteGameAuthorityError, type InstalledSlotProjection } from "./authority/gameAuthorityClient.js";
+import { fatalErrorMessage } from "./startup/fatalErrorMessage.js";
 import { installAppViewportSizing, installGameViewport } from "./platform/gameViewport.js";
 import {
   initialWorldBootRoute,
@@ -4603,10 +4604,9 @@ function showFatalError(error: unknown): void {
     "padding:24px;box-sizing:border-box;z-index:9999;";
   const card = document.createElement("div");
   card.style.cssText = "max-width:640px;width:100%;";
-  const guidance = "The selected local archive does not satisfy the runtime content contract. " +
-    "No archive bytes were uploaded. Reload to choose another archive.";
+  const { guidance, heading } = fatalErrorMessage(error, "content");
   card.innerHTML =
-    '<h1 style="margin:0 0 12px;font-size:18px;color:#ff8a8a;">Local content cannot start</h1>' +
+    `<h1 style="margin:0 0 12px;font-size:18px;color:#ff8a8a;">${heading}</h1>` +
     `<pre style="white-space:pre-wrap;margin:0 0 16px;">${escapeHtml(guidance)}</pre>` +
     `<details style="opacity:.7;"><summary style="cursor:pointer;">error detail</summary>` +
     `<pre style="white-space:pre-wrap;margin:8px 0 0;">${escapeHtml(message)}</pre></details>`;
