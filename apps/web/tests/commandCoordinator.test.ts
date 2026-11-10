@@ -8,6 +8,7 @@ import {
 } from "@dib/game-protocol";
 import {
   CommandBusyError,
+  CommandContinuationRequiredError,
   CommandCoordinator,
   CommandRecoveredBeforeNewIntentError,
   CommandStateResyncedError,
@@ -99,6 +100,26 @@ function authority(
 }
 
 describe("CommandCoordinator", () => {
+  it("refuses an unrelated intent before acknowledgement/transport and never replays it later", async () => {
+    const decision = { type: "egg.awaitingSpin", decisionId: "egg-decision", continuationId: "egg",
+      kind: "silver", origin: "collection", remainingRepeats: 1 } as const;
+    const send = vi.fn(async (_slot: string, envelope: GameCommandEnvelopeV1) => result(envelope));
+    const commandId = vi.fn(() => "egg-start");
+    const coordinator = new CommandCoordinator(authority(send), "slot-1",
+      { ...projection(1), decision }, { commandId });
+    const onIntentAccepted = vi.fn();
+    await expect(coordinator.submit({ type: "dungeon.openTreasure", treasureId: "chest" }, { onIntentAccepted }))
+      .rejects.toBeInstanceOf(CommandContinuationRequiredError);
+    expect(send).not.toHaveBeenCalled();
+    expect(commandId).not.toHaveBeenCalled();
+    expect(onIntentAccepted).not.toHaveBeenCalled();
+    expect(coordinator.pending).toBe(false);
+    expect(coordinator.projection.decision).toBe(decision);
+    await coordinator.submit({ type: "egg.start" });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]![1].command).toEqual({ type: "egg.start" });
+  });
+
   it("recovers an uncertain command before a startup resync and clears a definitive refusal", async () => {
     let reachable = false;
     const seen: GameCommandEnvelopeV1[] = [];

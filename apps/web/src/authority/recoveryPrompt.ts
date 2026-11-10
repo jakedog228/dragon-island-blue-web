@@ -1,10 +1,12 @@
 import type { RemoteGameAuthorityError } from "./gameAuthorityClient.js";
+import { CommandContinuationRequiredError } from "./commandCoordinator.js";
 
 /** Browser-shell recovery shared by concurrent reads; no simulation or archive state is changed. */
-export function createAuthorityRecoveryPrompt(): (error: RemoteGameAuthorityError) => Promise<void> {
+export function createAuthorityRecoveryPrompt(): (error: RemoteGameAuthorityError | CommandContinuationRequiredError) => Promise<void> {
   let pending: Promise<void> | undefined;
   return (error) => pending ??= new Promise<void>((resolve) => {
     const versionChanged = error.code === "PACK_UNAVAILABLE";
+    const savedDecision = error instanceof CommandContinuationRequiredError;
     const rejected = !versionChanged && !error.retryable;
     const shade = document.createElement("div");
     shade.className = "official-recovery";
@@ -17,10 +19,11 @@ export function createAuthorityRecoveryPrompt(): (error: RemoteGameAuthorityErro
     panel.style.cssText = "max-width:420px;text-align:center";
     const title = document.createElement("h2");
     title.id = "official-recovery-title";
-    title.textContent = versionChanged ? "Game updated" : rejected ? "Action could not complete" : "Connection interrupted";
+    title.textContent = versionChanged ? "Game updated" : savedDecision ? "Finish your saved choice" : rejected ? "Action could not complete" : "Connection interrupted";
     const message = document.createElement("p");
     message.textContent = versionChanged
       ? "The server has been updated. Reload to continue from your saved progress."
+      : savedDecision ? "A reward or battle recovery choice is still waiting. Continue to return to it. Your saved progress is preserved."
       : rejected ? "The server rejected this action. Continue to restore your saved game and choose again."
       : "Your action is waiting for confirmation. Retry when your connection returns to continue safely.";
     const button = document.createElement("button");

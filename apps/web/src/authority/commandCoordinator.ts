@@ -1,5 +1,6 @@
 import {
   GAME_PROTOCOL_VERSION,
+  continuationAllowsCommand,
   type GameCommandEnvelopeV1,
   type GameCommandResultV1,
   type GameCommandV1,
@@ -53,11 +54,22 @@ export class CommandStateResyncedError extends Error {
   readonly retryable = false;
   readonly currentRevision: number | undefined;
 
-  constructor(readonly cause: RemoteGameAuthorityError) {
+  constructor(readonly cause: RemoteGameAuthorityError | CommandContinuationRequiredError) {
     super("authoritative state changed elsewhere; the slot was resynchronized");
     this.name = "CommandStateResyncedError";
     this.code = cause.code;
     this.currentRevision = cause.currentRevision;
+  }
+}
+
+/** A stale UI tried to bypass a saved decision. No transport or optimistic acknowledgement ran. */
+export class CommandContinuationRequiredError extends Error {
+  readonly code = "ACTION_NOT_ALLOWED" as const;
+  readonly retryable = false;
+  readonly currentRevision = undefined;
+  constructor(readonly commandType: GameCommandV1["type"], readonly decision: InstalledSlotProjection["decision"]) {
+    super(`${commandType} must wait for the saved ${decision.type} decision`);
+    this.name = "CommandContinuationRequiredError";
   }
 }
 
@@ -133,6 +145,9 @@ export class CommandCoordinator {
       }
     }
     const decision = this.currentProjection.decision;
+    if (!continuationAllowsCommand(decision, command)) {
+      throw new CommandContinuationRequiredError(command.type, decision);
+    }
     const envelope: GameCommandEnvelopeV1 = {
       protocolVersion: GAME_PROTOCOL_VERSION,
       commandId: this.commandId(),
@@ -200,7 +215,7 @@ export class CommandCoordinator {
   }
 
   /** Resume a scene whose rejected command ended its presentation coroutine. */
-  async recoverScene(error: RemoteGameAuthorityError): Promise<never> {
+  async recoverScene(error: RemoteGameAuthorityError | CommandContinuationRequiredError): Promise<never> {
     await this.resync();
     for (const listener of this.reconciliationListeners) listener();
     throw new CommandStateResyncedError(error);

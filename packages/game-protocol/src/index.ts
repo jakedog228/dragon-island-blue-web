@@ -1166,6 +1166,32 @@ export const DecisionViewV1Schema = z.discriminatedUnion("type", [
 ]);
 export type DecisionViewV1 = z.infer<typeof DecisionViewV1Schema>;
 
+/** Client preflight for exclusive saved decisions, not an authorization substitute. Keep the
+ * immutable server admission gate independent; parity tests prove this advisory rule agrees.
+ * Every new decision must be classified here, and every new command is refused by default while
+ * an existing exclusive decision is open. No intent is queued or replayed after it finishes. */
+export function continuationAllowsCommand(decision: DecisionViewV1, command: GameCommandV1): boolean {
+  switch (decision.type) {
+    case "egg.awaitingSpin": return command.type === "egg.start";
+    case "egg.spinning": return command.type === "egg.release";
+    case "egg.awaitingPrizeResolution": return command.type === "egg.resolvePrize";
+    case "egg.awaitingRepeatOrFinish":
+      return command.type === "egg.finish" ||
+        (command.type === "egg.repeat" && decision.remainingRepeats === 1);
+    case "battle.defeatRecovery":
+      return command.type === "battle.resolveDefeat" && command.battleId === decision.battleId &&
+        (command.recovery === "return" || decision.canSaveMe);
+    case "world.ready":
+    case "dungeon.ready":
+    case "battle.playerTurn":
+    case "none": return true;
+    default: {
+      const unclassified: never = decision;
+      throw new Error(`Unclassified decision: ${JSON.stringify(unclassified)}`);
+    }
+  }
+}
+
 type HistoricalPendingEggV1 = { readonly schemaVersion: 1; readonly kind: "silver" | "gold" };
 type ProjectedPendingEggV1 = HistoricalPendingEggV1 | OfficialEggContinuationV1;
 type ProjectionDecisionIdentityInput = {

@@ -1,7 +1,7 @@
 import { officialReconnectEnemyTeam } from "./authority/battleAppearance.js";
 import { earnedDungeonBattleDialogs } from "./dungeon/earnedDungeonBattleDialogs.js";
 import { createAuthorityRecoveryPrompt } from "./authority/recoveryPrompt.js";
-import { isCommandReconciliation, type CommandCoordinatorHooks } from "./authority/commandCoordinator.js";
+import { CommandContinuationRequiredError, isCommandReconciliation, type CommandCoordinatorHooks } from "./authority/commandCoordinator.js";
 // Keep Pixi's deterministic renderer implementations installed before any renderer construction.
 // Full-trust Offline mods now deliberately allow same-realm evaluation; this import still avoids
 // swapping Pixi implementations depending on whether a profile happens to be selected.
@@ -1465,8 +1465,9 @@ async function boot(options: BootOptions = {}): Promise<void> {
     } catch (error) {
       // Battle/Egg coroutines cannot resume after rejection. Hold their presentation until the
       // player acknowledges it, then rebuild from the committed projection with no local replay.
-      if (error instanceof RemoteGameAuthorityError && !error.retryable &&
-          (command.type.startsWith("battle.") || command.type.startsWith("egg."))) {
+      if (error instanceof CommandContinuationRequiredError ||
+          (error instanceof RemoteGameAuthorityError && !error.retryable &&
+          (command.type.startsWith("battle.") || command.type.startsWith("egg.")))) {
         await rejectedScenePrompt(error);
         return await officialSlot.coordinator.recoverScene(error);
       }
@@ -1497,6 +1498,7 @@ async function boot(options: BootOptions = {}): Promise<void> {
         decisionType: officialSlot.coordinator.projection.decision.type,
         hasDungeon: officialSlot.coordinator.projection.dungeon !== undefined,
       },
+      officialCommand: (command: GameCommandV1) => submitOfficialCommand(command),
     };
   }
   attachGuildQuestRuntime(guildQuests);
