@@ -1,3 +1,5 @@
+import { CommandStateResyncedError } from "../src/authority/commandCoordinator.js";
+import { RemoteGameAuthorityError } from "../src/authority/gameAuthorityClient.js";
 import { AudioPlayer } from "../src/audio.js";
 import { BattleRoster } from "../src/battle/battleRoster.js";
 import { beforeEach, describe, it, expect, vi } from "vitest";
@@ -1178,6 +1180,24 @@ describe("BattleNode defeat recovery presentation", () => {
     expect(node.finishBattle).toHaveBeenCalledTimes(1);
     expect(node.finishBattle).toHaveBeenCalledWith("defeat");
     expect(recovery.acceptSaveMe).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("reports genuine Save Me faults but not reconciliation (resynced=%s)", async resynced => {
+    const error = resynced
+      ? new CommandStateResyncedError(new RemoteGameAuthorityError("DECISION_STALE", "stale", false))
+      : new Error("unexpected payment failure");
+    const recovery = defeatRecoveryHarness({ acceptSaveMe: async () => { throw error; } });
+    const node = lossNode(false, recovery.adapter);
+    await node.showReturnToTownPopup();
+    const queued = vi.spyOn(globalThis, "queueMicrotask").mockImplementation(() => {});
+    try {
+      popupButton(0, "Yes").onPress();
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+      expect(queued).toHaveBeenCalledTimes(resynced ? 0 : 1);
+      if (!resynced) expect(queued.mock.calls[0]![0]).toThrow(error);
+      expect(node.finishBattle).not.toHaveBeenCalled();
+      expect(recovery.openGoldStore).not.toHaveBeenCalled();
+    } finally { queued.mockRestore(); }
   });
 
   it("routes a successful Save Me transaction through the neutral Save Me exit", async () => {

@@ -1,3 +1,4 @@
+import { runBootAttempt } from "./startup/runBootAttempt.js";
 import { officialReconnectEnemyTeam } from "./authority/battleAppearance.js";
 import { earnedDungeonBattleDialogs } from "./dungeon/earnedDungeonBattleDialogs.js";
 import { createAuthorityRecoveryPrompt } from "./authority/recoveryPrompt.js";
@@ -4621,14 +4622,12 @@ function escapeHtml(s: string): string {
 }
 
 async function startBoot(options: BootOptions = {}): Promise<void> {
-  try {
-    await boot(options);
-  } catch (error) {
+  await runBootAttempt(() => boot(options), async (error) => {
     console.error(error);
     activeContent?.dispose();
     activeContent = undefined;
     showFatalError(error);
-  }
+  });
 }
 
 function tournamentStartChatKey(

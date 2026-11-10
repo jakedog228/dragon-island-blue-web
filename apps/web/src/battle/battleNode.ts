@@ -1,3 +1,4 @@
+import { isCommandReconciliation } from "../authority/commandCoordinator.js";
 import { setOwnedTexture } from "@dib/renderer";
 import type { MultiplayerBattle } from "./multiplayerBattle.js";
 
@@ -597,6 +598,7 @@ export class BattleNode {
         this.activeTerminalRetryPopup?.dismiss();
       }
     }, (error: unknown) => {
+      if (isCommandReconciliation(error)) return;
       this.terminalRetryOutcome = this.lastTerminalExitOutcome;
       if (this.terminalRetryOutcome !== undefined && this.onExitFailure !== undefined) {
         this.onExitFailure(
@@ -2944,6 +2946,7 @@ export class BattleNode {
               // swallowing modal above the Store for the entire category-3 wait.
               onPress: () => {
                 void this.acceptSaveMe(defeatRecovery!).catch((error: unknown) => {
+                  if (isCommandReconciliation(error)) return;
                   queueMicrotask(() => { throw error; });
                 });
               },
@@ -3750,6 +3753,7 @@ export class BattleNode {
         onSelect: (item) => {
           if (item.kind !== "spirit" || item.shortType === undefined) return;
           void this.selectSpirit(item).catch((error: unknown) => {
+            if (isCommandReconciliation(error)) return;
             console.error("Hero spirit selection failed", error);
             queueMicrotask(() => { throw error; });
           });
