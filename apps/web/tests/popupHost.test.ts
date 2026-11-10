@@ -23,6 +23,7 @@ function popupStub(host: PopupHost, owner: object, hidesWhenNotOnTop = true): Po
       host.release(popup, owner);
       popup.destroy({ children: true });
     }),
+    requestDismiss: () => { popup.dismiss(); return true; },
   });
   return popup;
 }

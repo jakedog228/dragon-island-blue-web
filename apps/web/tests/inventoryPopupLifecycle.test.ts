@@ -621,6 +621,42 @@ describe("Popup.newConfiguration", () => {
     return pending;
   }
 
+  it("holds sibling buttons, Back and backdrop while an async choice is pending, but permits owner teardown", async () => {
+    const env = popupEnvironment();
+    let finish!: () => void;
+    const waiting = new Promise<void>(resolve => { finish = resolve; });
+    const cancel = vi.fn();
+    const commit = vi.fn(() => waiting);
+    const popup = await Popup.show(env.opts.parent as Container, { ...env.opts,
+      runScaleAction: false, dismissOnTap: true, content: labelled("async-choice"),
+      buttons: [{label:"Commit", onPress:commit}, {label:"Cancel", onPress:cancel}],
+    } as never);
+    tapPopupButton(env.host, "Commit");
+    tapPopupButton(env.host, "Cancel");
+    env.host.dismissTop();
+    tap(topmost(env.host, "popupDim"));
+    expect(commit).toHaveBeenCalledOnce();
+    expect(cancel).not.toHaveBeenCalled();
+    expect(popup.isDismissed).toBe(false);
+    expect(env.host.inputDismissalBlocked).toBe(true);
+    env.host.dismissOwnedBy(env.opts.owner);
+    expect(popup.isDismissed).toBe(true);
+    finish();
+    await settle();
+    expect(env.host.modalDepth).toBe(0);
+  });
+
+  it("honors a required-choice dismissal guard without blocking explicit completion", async () => {
+    const env = popupEnvironment();
+    const popup = await Popup.show(env.opts.parent as Container, { ...env.opts,
+      content: labelled("required-choice"), runScaleAction:false, canDismiss:() => false,
+    } as never);
+    expect(env.host.dismissTop()).toBe(true);
+    expect(popup.isDismissed).toBe(false);
+    popup.dismiss();
+    expect(env.host.modalDepth).toBe(0);
+  });
+
   it("replaces content on the same instance without touching the host stack", async () => {
     const env = popupEnvironment();
     const popup = await showOne(env);

@@ -57,6 +57,7 @@ import {
   SOURCE_POPUP_DIM_FADE_MS,
   SOURCE_POPUP_DIM_OPACITY,
 } from "./sourcePopupPresentation.js";
+import { isCommandReconciliation } from "../authority/commandCoordinator.js";
 
 
 
@@ -210,6 +211,9 @@ export interface PopupOpts {
   overlays?: readonly PopupOverlaySpec[];
 
   dismissOnTap?: boolean;
+  /** Port input cancellation must not abandon an unfinished claim/required decision. Owner
+   * teardown and explicit completion still use dismiss(), irrespective of this predicate. */
+  canDismiss?: () => boolean;
 
 
 
@@ -339,6 +343,10 @@ export class PopupHost extends Container {
     return this.stack.length;
   }
 
+  get inputDismissalBlocked(): boolean {
+    return this.stack.at(-1)?.canDismissFromInput === false;
+  }
+
   get debugState(): {
     depth: number;
     stack: Array<{
@@ -370,7 +378,7 @@ export class PopupHost extends Container {
   dismissTop(): boolean {
     const popup = this.stack[this.stack.length - 1];
     if (popup === undefined) return false;
-    popup.dismiss();
+    popup.requestDismiss();
     return true;
   }
 
@@ -492,6 +500,7 @@ export class Popup extends Container {
   private configurationGeneration = 0;
   private showOpts: PopupOpts | undefined;
   private dismissed = false;
+  private actionPending = false;
   private onDismiss: (() => void) | undefined;
   private host: PopupHost | undefined;
   private owner: object | undefined;
@@ -505,6 +514,16 @@ export class Popup extends Container {
   /** True once the modal has synchronously released its input layer and destroyed itself. */
   get isDismissed(): boolean {
     return this.dismissed;
+  }
+
+  get canDismissFromInput(): boolean {
+    return !this.actionPending && this.showOpts?.canDismiss?.() !== false;
+  }
+
+  requestDismiss(): boolean {
+    if (!this.canDismissFromInput) return false;
+    this.dismiss();
+    return true;
   }
 
   isOwnedBy(owner: object): boolean {
@@ -781,7 +800,7 @@ export class Popup extends Container {
     });
     backdrop.label = "popupDim";
     backdrop.eventMode = "static";
-    if (dismissOnTap) backdrop.on("pointertap", () => popup.dismiss());
+    if (dismissOnTap) backdrop.on("pointertap", () => popup.requestDismiss());
     popup.addChild(backdrop);
     // The notification-host stack operation is deliberately deferred until all async card assets
     // have loaded. That keeps half-built popups out of the live stack and lets owner cancellation
@@ -907,13 +926,7 @@ export class Popup extends Container {
       btn.cursor = "pointer";
       let invoking = false;
       const invoke = (): void => {
-
-
-
-
-
-
-        if (popup.dismissed || invoking) return;
+        if (popup.dismissed || invoking || popup.actionPending) return;
         if (!enabled) {
           opts.sfx?.onButtonBlocked?.();
           return;
@@ -933,6 +946,7 @@ export class Popup extends Container {
           if (!popup.dismissed) invoking = false;
           return;
         }
+        popup.actionPending = true;
         void action.then(
           () => {
             if (popupButtonCloses(spec.closesPopup) && !popup.dismissed) popup.dismiss();
@@ -941,9 +955,10 @@ export class Popup extends Container {
             // Restore the button before surfacing the failure. This avoids permanently wedging a
             // source-style `closesPopup:NO` action after a rejected async child flow.
             invoking = false;
-            queueMicrotask(() => { throw error; });
+            if (!isCommandReconciliation(error)) queueMicrotask(() => { throw error; });
           },
         ).finally(() => {
+          popup.actionPending = false;
           if (!popup.dismissed) invoking = false;
         });
       };
