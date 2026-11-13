@@ -361,6 +361,9 @@ function dungeonOfficialBattleReplay(
         ? {}
         : { blockCapture: battle.options.blockCapture }),
       ...(battle.options.silver === undefined ? {} : { silver: battle.options.silver }),
+      ...(battle.options.sourceJobLevels === undefined
+        ? {}
+        : { sourceJobLevels: battle.options.sourceJobLevels }),
     },
     randomDraws: [...battle.randomDraws],
     commands: battle.commands.map((command) => {
