@@ -40,7 +40,7 @@ const createSession = async () => {
   return response.json();
 };
 let apiSession = await createSession();
-assert.equal(apiSession.pack.simulationVersion, "official-game-v28");
+assert.equal(apiSession.pack.simulationVersion, "official-game-v29");
 const authHeaders = () => ({
   Authorization: `Bearer ${apiSession.token}`,
   "Content-Type": "application/json",

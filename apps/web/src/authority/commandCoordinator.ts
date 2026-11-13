@@ -1,6 +1,7 @@
 import {
   GAME_PROTOCOL_VERSION,
   OFFICIAL_GAME_V28_SIMULATION_VERSION,
+  OFFICIAL_GAME_V29_SIMULATION_VERSION,
   continuationAllowsCommand,
   type GameCommandEnvelopeV1,
   type GameCommandResultV1,
@@ -146,11 +147,13 @@ export class CommandCoordinator {
       }
     }
     const decision = this.currentProjection.decision;
-    // v28 admits the Cannot Afford Store handoff's Silver exchange during Save Me / Egg repeat;
-    // the server applies the identical `assertOfficialGameV12CommandAdmitted` rule.
-    const currencyHandoffExchanges =
-      this.currentProjection.simulationVersion === OFFICIAL_GAME_V28_SIMULATION_VERSION;
-    if (!continuationAllowsCommand(decision, command, { currencyHandoffExchanges })) {
+    // v28+ admits the Cannot Afford Store handoff's Silver exchange during Save Me / Egg repeat;
+    // v29+ also admits "NOT YOUR TURN" claims in every phase. The server applies the identical
+    // `assertOfficialGameV12CommandAdmitted` rules.
+    const version = this.currentProjection.simulationVersion;
+    const notYourTurnClaims = version === OFFICIAL_GAME_V29_SIMULATION_VERSION;
+    const currencyHandoffExchanges = notYourTurnClaims || version === OFFICIAL_GAME_V28_SIMULATION_VERSION;
+    if (!continuationAllowsCommand(decision, command, { currencyHandoffExchanges, notYourTurnClaims })) {
       throw new CommandContinuationRequiredError(command.type, decision);
     }
     const envelope: GameCommandEnvelopeV1 = {

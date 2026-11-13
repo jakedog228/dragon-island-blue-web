@@ -87,6 +87,7 @@ import {
   OFFICIAL_GAME_V26_SIMULATION_VERSION,
   OFFICIAL_GAME_V27_SIMULATION_VERSION,
   OFFICIAL_GAME_V28_SIMULATION_VERSION,
+  OFFICIAL_GAME_V29_SIMULATION_VERSION,
   OFFICIAL_EGG_POOL_MAX_ENTRIES,
   CollectionClaimsV1Schema,
   CurrentLogicPackDescriptorV1Schema,
@@ -110,9 +111,11 @@ import {
   OfficialGameProjectionV26Schema,
   OfficialGameProjectionV27Schema,
   OfficialGameProjectionV28Schema,
+  OfficialGameProjectionV29Schema,
   SlotProjectionV1Schema,
   CurrentGameCommandV1Schema,
   isCurrencyHandoffExchange,
+  isNotYourTurnClaim,
   type ContinuationAdmissionRules,
   type GameCommandV1,
   type CurrentGameCommandV1,
@@ -137,6 +140,7 @@ import {
   type OfficialGameProjectionBodyV26,
   type OfficialGameProjectionBodyV27,
   type OfficialGameProjectionBodyV28,
+  type OfficialGameProjectionBodyV29,
   type OfficialGameProjectionV13,
   type OfficialGameProjectionV14,
   type OfficialGameProjectionV15,
@@ -153,6 +157,7 @@ import {
   type OfficialGameProjectionV26,
   type OfficialGameProjectionV27,
   type OfficialGameProjectionV28,
+  type OfficialGameProjectionV29,
   type OfficialGameProjectionV12,
   type OfficialDefeatDecisionV1,
   type OfficialDungeonBattleReturnV1,
@@ -2380,6 +2385,9 @@ export function assertOfficialGameV12CommandAdmitted(
   // v28+: the Cannot Afford Store handoff that Save Me / Egg repeat opens can buy its Silver
   // exchange while the decision stays pending. `continuationAllowsCommand` mirrors this exactly.
   const exchange = rules.currencyHandoffExchanges === true && isCurrencyHandoffExchange(currentCommand);
+  // v29+: a "NOT YOUR TURN" claim belongs to the turns being presented, which in the source precede
+  // the pending decision; it is admitted in every phase. `continuationAllowsCommand` mirrors this.
+  if (rules.notYourTurnClaims === true && isNotYourTurnClaim(currentCommand)) return;
   if (state.pendingEgg !== undefined) {
     const allowed = state.pendingEgg.phase === "awaiting-spin"
       ? currentCommand.type === "egg.start"
@@ -11018,6 +11026,202 @@ export class OfficialGameV28Reducer implements GameCommandReducer<OfficialGameSt
   }
 }
 
+/** v29 retains v28 state and wire shapes; only tutorial-flag claim timing and admission change. */
+export type OfficialGameStateV29 = OfficialGameStateV28;
+
+export function parseOfficialGameStateV29(
+  data: GameData,
+  quests: QuestCatalog,
+  value: unknown,
+  context: OfficialGameStateParseContext = {},
+): OfficialGameStateV29 {
+  return parseOfficialGameStateV28(data, quests, value, context);
+}
+
+export function cloneOfficialGameStateV29(
+  data: GameData,
+  quests: QuestCatalog,
+  state: unknown,
+  context: OfficialGameStateParseContext = {},
+): OfficialGameStateV29 {
+  return parseOfficialGameStateV29(data, quests, structuredClone(state), context);
+}
+
+export function parseOfficialGameProjectionV29(value: unknown): OfficialGameProjectionBodyV29 {
+  assertJsonSafeTree(value, "official v29 projection");
+  assertPlainObject(value, "official v29 projection");
+  for (const key of ["slotId", "revision", "updatedAt", "logicPackId", "simulationVersion", "trustTier"]) {
+    if (Object.prototype.hasOwnProperty.call(value, key)) {
+      throw new Error(`official v29 projection body contains envelope field ${key}`);
+    }
+  }
+  const parsed = OfficialGameProjectionV29Schema.parse({
+    slotId: "slot-1",
+    revision: 1,
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    logicPackId: `logic-v1:${"0".repeat(64)}`,
+    simulationVersion: OFFICIAL_GAME_V29_SIMULATION_VERSION,
+    trustTier: "official",
+    ...(value as Record<string, unknown>),
+  });
+  return structuredClone(
+    projectionBody(parsed as unknown as OfficialGameProjectionV29),
+  ) as unknown as OfficialGameProjectionBodyV29;
+}
+
+export function projectOfficialGameStateV29(
+  body: OfficialGameProjectionBodyV28,
+): OfficialGameProjectionBodyV29 {
+  return parseOfficialGameProjectionV29(body);
+}
+
+/** v28 state is already valid v29 state. Flags claimed under v28 stay exactly as committed. */
+export function migrateOfficialGameV28ToV29(options: {
+  readonly data: GameData; readonly quests: QuestCatalog; readonly state: unknown;
+  readonly context?: OfficialGameStateParseContext;
+}): OfficialGameStateV29 {
+  return cloneOfficialGameStateV29(options.data, options.quests, options.state, options.context);
+}
+
+export function createOfficialGameV29LogicPackDescriptor(
+  logicPackId: LogicPackDescriptorV1["logicPackId"], support: OfficialGameV12SupportReport,
+): LogicPackDescriptorV1 {
+  return Object.freeze(CurrentLogicPackDescriptorV1Schema.parse({
+    ...createOfficialGameV28LogicPackDescriptor(logicPackId, support),
+    simulationVersion: OFFICIAL_GAME_V29_SIMULATION_VERSION,
+  }));
+}
+
+
+
+
+
+
+
+
+export const BATTLE_CHECK_TUTORIAL_FLAGS = Object.freeze(["Tutorial0", "Tutorial1"] as const);
+
+/** The `checkTutorials` flag a battle constructed with these flags claims, if any. */
+export function battleCheckTutorialFlag(hasFlag: (flag: string) => boolean): string | undefined {
+  return BATTLE_CHECK_TUTORIAL_FLAGS.find((flag) => !hasFlag(flag));
+}
+
+/**
+ * v29 restores the source order of battle-presentation tutorial claims. Official commits a battle's
+ * construction, its opening turns, and any decision they reach (a defeat that wipes the party
+ * before its first player turn, say) in one command, while the browser presents them afterwards.
+ * Through v28 the browser's `checkTutorials` claim therefore arrived after a committed
+ * `battle.defeatRecovery` and was refused, although in the source it precedes every turn.
+ *
+ * - Any command that constructs a battle (`battle.started`) also claims that battle's
+ *   `checkTutorials` flag in the same transaction, ordered right after `battle.started` and before
+ *   the turns. The browser presents the flag the authority committed for that battle.
+ * - A "NOT YOUR TURN" claim (`NOT_YOUR_TURN_TUTORIAL_FLAGS`) is admitted while an Egg or defeat
+ *   decision is pending: in the source it is claimed during the turns that lead there.
+ *
+ * Everything else delegates unchanged to v28.
+ */
+export class OfficialGameV29Reducer implements GameCommandReducer<OfficialGameStateV29, OfficialGameProjectionBodyV29> {
+  constructor(
+    private readonly data: GameData,
+    private readonly v28: OfficialGameV28Reducer,
+    private readonly v28Pack: LogicPackDescriptorV1,
+    private readonly support: Pick<OfficialGameV12SupportReport, "tutorialFlags">,
+  ) {
+    if (v28Pack.simulationVersion !== OFFICIAL_GAME_V28_SIMULATION_VERSION) {
+      throw new Error("OfficialGameV29Reducer requires the bound official-game-v28 delegate pack");
+    }
+  }
+
+  projectPersistedState(state: OfficialGameStateV29): OfficialGameProjectionBodyV29 {
+    return projectOfficialGameStateV29(this.v28.projectPersistedState(state));
+  }
+
+  validatePersistedRecord(record: AuthoritativeRecordValidationInput<OfficialGameStateV29, OfficialGameProjectionBodyV29>): void {
+    try {
+      if (record.projection.simulationVersion !== OFFICIAL_GAME_V29_SIMULATION_VERSION ||
+          canonicalJsonValue(this.projectPersistedState(record.state)) !== canonicalJsonValue(projectionBody(record.projection))) {
+        throw new Error("official v29 persisted projection disagrees with its restored state or version");
+      }
+      parseOfficialGameProjectionV29(projectionBody(record.projection));
+    } catch (error) {
+      if (error instanceof GameServiceError) throw error;
+      throw new GameServiceError("STATE_CORRUPT", error instanceof Error ? error.message : "invalid official v29 record");
+    }
+  }
+
+  apply(
+    context: CommandReducerContext<OfficialGameStateV29>,
+    command: GameCommandV1,
+  ): CommandReducerResult<OfficialGameStateV29, OfficialGameProjectionBodyV29> {
+    if (context.pack.simulationVersion !== OFFICIAL_GAME_V29_SIMULATION_VERSION || context.pack.logicPackId !== this.v28Pack.logicPackId) {
+      throw new GameServiceError("PACK_UNAVAILABLE", "official v29 requires its bound v28 rules identity");
+    }
+    if (
+      context.state !== undefined &&
+      command.type === "player.claimTutorialFlag" &&
+      isNotYourTurnClaim(command) &&
+      (context.state.pendingEgg !== undefined || context.state.pendingDefeat !== undefined) &&
+      (context.pack.capabilities.commandTypes as readonly string[]).includes(command.type)
+    ) {
+      assertOfficialGameV12CommandAdmitted(context.state, command, { notYourTurnClaims: true });
+      const state = this.withTutorialFlag(context.state, command.flag);
+      return {
+        state,
+        projection: this.projectPersistedState(state),
+        events: [{ type: "player.tutorialFlagClaimed", flag: command.flag }],
+      };
+    }
+    const result = this.v28.apply({ ...context, pack: this.v28Pack }, command);
+    const started = result.events.findIndex((event) => event.type === "battle.started");
+    const flag = started < 0 ? undefined : battleCheckTutorialFlag((candidate) =>
+      this.restoreProfile(result.state).hasTutorialFlag(candidate));
+    if (flag === undefined || !this.support.tutorialFlags.includes(flag)) {
+      return { ...result, projection: projectOfficialGameStateV29(result.projection) };
+    }
+    const state = this.withTutorialFlag(result.state, flag);
+    return {
+      state,
+      projection: this.projectPersistedState(state),
+      events: [
+        ...result.events.slice(0, started + 1),
+        { type: "player.tutorialFlagClaimed", flag },
+        ...result.events.slice(started + 1),
+      ],
+    };
+  }
+
+  private restoreProfile(state: OfficialGameStateV29): PlayerProfile {
+    const party = WorldTripParty.fromStateSnapshot(this.data, state.party);
+    return PlayerProfile.fromStateSnapshot(
+      state.profile,
+      party.monsters().map((monster) => monster.level),
+      party,
+      profileRestoreOptions(this.data, state.profile),
+    );
+  }
+
+  /** Claim one allowlisted tutorial flag; nothing else in the state may change. */
+  private withTutorialFlag(state: OfficialGameStateV29, flag: string): OfficialGameStateV29 {
+    if (!this.support.tutorialFlags.includes(flag)) {
+      throw new GameServiceError("ACTION_NOT_ALLOWED", `tutorial flag ${flag} is not authoritative in this logic pack`);
+    }
+    const profile = this.restoreProfile(state);
+    if (!profile.claimTutorialFlag(flag)) {
+      throw new GameServiceError("ACTION_NOT_ALLOWED", `tutorial flag ${flag} is already claimed`);
+    }
+    const profileState = profile.stateSnapshot();
+    const withoutFlags = (value: unknown): string => {
+      const { tutorialFlags: _flags, ...rest } = value as { readonly tutorialFlags?: unknown };
+      return canonicalJsonValue(rest);
+    };
+    if (withoutFlags(state.profile) !== withoutFlags(profileState)) {
+      throw new GameServiceError("STATE_CORRUPT", "a tutorial claim may change only the tutorial flags");
+    }
+    return { ...state, profile: profileState };
+  }
+}
+
 function replaceOfficialV12State(
   prior: OfficialGameStateV12,
   pendingEgg: OfficialEggContinuation | undefined,
@@ -12157,7 +12361,8 @@ function projectionBody<
     | OfficialGameProjectionV25
     | OfficialGameProjectionV26
     | OfficialGameProjectionV27
-    | OfficialGameProjectionV28,
+    | OfficialGameProjectionV28
+    | OfficialGameProjectionV29,
 >(
   projection: P,
 ): Omit<P, "slotId" | "revision" | "updatedAt" | "logicPackId" | "simulationVersion" | "trustTier"> {

@@ -249,6 +249,8 @@ export interface DungeonFeatureHost<ShellMode extends string> {
     }>;
     readonly adoptProjection: () => void;
     readonly claimTutorialFlag: (flag: string) => Promise<void>;
+    /** The `checkTutorials` flag the authority committed when it constructed `battleId`. */
+    readonly openingTutorial: (battleId: string) => string | undefined;
     /**
      * Consumes the authority's own `dungeon.infiniteFloorEntered` decision for `floor`, if the
      * command that moved the run there reported one. Absent, the run did not deepen the Abyss and
@@ -1894,6 +1896,10 @@ export class DungeonFeatureController<ShellMode extends string> {
         : {
             authority: {
               battleId: projectedBattle.battleId,
+              ...(() => {
+                const openingTutorial = this.host.authority!.openingTutorial(projectedBattle.battleId);
+                return openingTutorial === undefined ? {} : { openingTutorial };
+              })(),
               replay: dungeonOfficialBattleReplay(projectedBattle),
               submit: async (command) => {
                 const result = await this.host.authority!.submit(command);

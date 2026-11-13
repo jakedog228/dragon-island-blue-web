@@ -34,7 +34,7 @@ const sessionResponse=await fetch(`${gameUrl}/api/game/session`,{method:'POST',h
   supportedEventVersions:['presentation-events-v1']})});
 if(sessionResponse.status!==200)throw new Error(redact(await sessionResponse.text()));
 const apiSession=await sessionResponse.json();
-assert.equal(apiSession.pack.simulationVersion,'official-game-v28');
+assert.equal(apiSession.pack.simulationVersion,'official-game-v29');
 assert(!apiSession.slots.some(s=>s.slotId==='slot-1'),'slot-1 must be empty: use a fresh disposable account');
 const authHeaders={Authorization:`Bearer ${apiSession.token}`,'Content-Type':'application/json'};
 let serial=0,setupProjection;
@@ -67,11 +67,12 @@ for(let turn=0;setupProjection.location.kind==='battle'&&turn<100;turn++){
  await execute({type:'battle.chooseAbility',battleId:decision.battleId,actorId:decision.actorId,slot:choice.slot,targetIds:targetsFor(choice,decision)});
 }
 assert.deepEqual(setupProjection.location,{kind:'world',worldId:'World_1-1',poiId:'1-1_Field_1'},'setup did not finish on Field 1');
-
-// semantic setup fought them headless. Without them this fixture battle would present Tutorial0,
-// whose claim cannot be admitted once the opening has already committed a defeat decision.
-await execute({type:'player.claimTutorialFlag',flag:'Tutorial0'});
-await execute({type:'player.claimTutorialFlag',flag:'Tutorial1'});
+// v29 claims each constructed battle's `checkTutorials` event itself (the headless Field 1 battle
+// took Tutorial0). Claim the rest so this fixture battle is an ordinary later battle with no
+// tutorial; battle-opening-tutorial.playwright.mjs covers the first-battle case.
+for(const flag of ['Tutorial0','Tutorial1']){
+ if(!setupProjection.player.tutorialFlags.includes(flag))await execute({type:'player.claimTutorialFlag',flag});
+}
 const silverBeforeBattle=setupProjection.player.silver;
 console.log(`setup: Field 1 complete, ${silverBeforeBattle} silver`);
 

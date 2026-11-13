@@ -3,6 +3,7 @@ import {
   GAME_PROTOCOL_VERSION,
   OFFICIAL_GAME_V27_SIMULATION_VERSION,
   OFFICIAL_GAME_V28_SIMULATION_VERSION,
+  OFFICIAL_GAME_V29_SIMULATION_VERSION,
   type GameCommandEnvelopeV1,
   type GameCommandResultV1,
   type LogicPackDescriptorV1,
@@ -139,6 +140,24 @@ describe("CommandCoordinator", () => {
     await v28.submit(exchange);
     expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0]![1]).toMatchObject({ expectedDecisionId: "defeat-decision", command: exchange });
+  });
+
+  it("admits a NOT YOUR TURN claim during a pending decision only on a v29 slot", async () => {
+    const defeat = { type: "battle.defeatRecovery", decisionId: "defeat-decision", battleId: "battle-1",
+      canSaveMe: false } as const;
+    const claim = { type: "player.claimTutorialFlag", flag: "NotYourTurn1" } as const;
+    const send = vi.fn(async (_slot: string, envelope: GameCommandEnvelopeV1) => result(envelope));
+    const v28 = new CommandCoordinator(authority(send), "slot-1",
+      { ...projection(1), simulationVersion: OFFICIAL_GAME_V28_SIMULATION_VERSION, decision: defeat } as never);
+    await expect(v28.submit(claim)).rejects.toBeInstanceOf(CommandContinuationRequiredError);
+    expect(send).not.toHaveBeenCalled();
+    const v29 = new CommandCoordinator(authority(send), "slot-1",
+      { ...projection(1), simulationVersion: OFFICIAL_GAME_V29_SIMULATION_VERSION, decision: defeat } as never);
+    // Any other tutorial flag stays exclusive; v29 keeps v28's exchange admission.
+    await expect(v29.submit({ ...claim, flag: "Tutorial0" })).rejects.toBeInstanceOf(CommandContinuationRequiredError);
+    await v29.submit(claim);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]![1]).toMatchObject({ expectedDecisionId: "defeat-decision", command: claim });
   });
 
   it("recovers an uncertain command before a startup resync and clears a definitive refusal", async () => {

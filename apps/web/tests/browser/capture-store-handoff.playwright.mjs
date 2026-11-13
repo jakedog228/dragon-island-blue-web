@@ -172,7 +172,7 @@ try{
 
  if(official){
   await Promise.all([...receipts]);
-  assert.equal(projection.simulationVersion,'official-game-v28');
+  assert.equal(projection.simulationVersion,'official-game-v29');
   assert.deepEqual({silver:projection.player.silver,gold:projection.player.gold},{silver:492,gold:107});
   const failures=commands.filter(c=>c.status>=400);
   // The only refused command is the unaffordable card itself (typed, pre-mutation).

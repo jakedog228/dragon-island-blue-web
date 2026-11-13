@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   continuationAllowsCommand, CurrentGameCommandV1Schema, CURRENCY_HANDOFF_STOCK_IDS, GAME_COMMAND_TYPES_V1,
+  NOT_YOUR_TURN_TUTORIAL_FLAGS,
   OfficialEggContinuationV1Schema,
   type DecisionViewV1, type OfficialEggContinuationV1, type OfficialDefeatDecisionV1,
 } from "@dib/game-protocol";
@@ -26,8 +27,13 @@ const commands = [
   // never admitted during an exclusive decision.
   ...[...CURRENCY_HANDOFF_STOCK_IDS, "card-1", "iap-gold-1"].map(stockId =>
     CurrentGameCommandV1Schema.parse({ type: "store.purchase", stockId, quantity: 1 })),
+  // v29: NOT YOUR TURN claims, plus battle/other tutorial flags that stay exclusive.
+  ...[...NOT_YOUR_TURN_TUTORIAL_FLAGS, "NotYourTurn7", "Tutorial0", "Tutorial1", "Tutorial2"].map(flag =>
+    CurrentGameCommandV1Schema.parse({ type: "player.claimTutorialFlag", flag })),
 ];
-const ruleSets = [{}, { currencyHandoffExchanges: true }] as const;
+const ruleSets = [
+  {}, { currencyHandoffExchanges: true }, { currencyHandoffExchanges: true, notYourTurnClaims: true },
+] as const;
 const prize = { kind: "gold", amount: 1 } as const;
 const common = { schemaVersion: 1, continuationId: "continuation", decisionId: "decision",
   kind: "silver", origin: "collection", remainingRepeats: 1 } as const;
@@ -76,6 +82,23 @@ describe("client exclusive-decision policy versus immutable server admission", (
       const defeat: DecisionViewV1 = { type: "battle.defeatRecovery", battleId: "battle", decisionId: "decision", canSaveMe };
       expect(continuationAllowsCommand(defeat, exchange, { currencyHandoffExchanges: true })).toBe(canSaveMe);
       expect(continuationAllowsCommand(defeat, exchange)).toBe(false);
+    }
+  });
+  it("admits only the six NOT YOUR TURN claims in every phase, and only under v29 rules", () => {
+    const claim = (flag: string) => CurrentGameCommandV1Schema.parse({ type: "player.claimTutorialFlag", flag });
+    const decisions: DecisionViewV1[] = [
+      { type: "battle.defeatRecovery", battleId: "battle", decisionId: "decision", canSaveMe: false },
+      ...eggs.map(({ schemaVersion: _schema, phase, ...fields }) =>
+        ({ type: types[phase], ...fields }) as DecisionViewV1),
+    ];
+    for (const decision of decisions) {
+      for (const flag of NOT_YOUR_TURN_TUTORIAL_FLAGS) {
+        expect(continuationAllowsCommand(decision, claim(flag), { notYourTurnClaims: true })).toBe(true);
+        expect(continuationAllowsCommand(decision, claim(flag))).toBe(false);
+      }
+      for (const flag of ["NotYourTurn7", "Tutorial0", "Tutorial1", "Tutorial2"]) {
+        expect(continuationAllowsCommand(decision, claim(flag), { notYourTurnClaims: true })).toBe(false);
+      }
     }
   });
   it.each(ruleSets.flatMap(rules => [false, true].map(canSaveMe => [canSaveMe, rules] as const)))("matches defeat eligibility and battle identity (Save Me: %s, rules %j)", (canSaveMe, rules) => {

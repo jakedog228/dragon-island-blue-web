@@ -5,7 +5,7 @@ export * from "./pvp.js";
 export const GAME_PROTOCOL_VERSION = "game-protocol-v1" as const;
 export const PRESENTATION_EVENT_VERSION = "presentation-events-v1" as const;
 /** Immutable identity of the currently installed Official authority. */
-export const OFFICIAL_GAME_SIMULATION_VERSION = "official-game-v28" as const;
+export const OFFICIAL_GAME_SIMULATION_VERSION = "official-game-v29" as const;
 /** Historical Official authority retained only for explicit v11 parsing/migration. */
 export const OFFICIAL_GAME_V11_SIMULATION_VERSION = "official-game-v11" as const;
 /**
@@ -48,10 +48,16 @@ export const OFFICIAL_GAME_V26_SIMULATION_VERSION = "official-game-v26" as const
 /** Historical authority: source Job construction and replay-preserving capture repair. */
 export const OFFICIAL_GAME_V27_SIMULATION_VERSION = "official-game-v27" as const;
 /**
- * Current authority: the Cannot Afford Store handoff (capture card, Save Me, Egg repeat) can buy a
- * Currency-category Silver exchange, credited to the open battle's shared wallet, as offline.
+ * Historical authority: the Cannot Afford Store handoff (capture card, Save Me, Egg repeat) can buy
+ * a Currency-category Silver exchange, credited to the open battle's shared wallet, as offline.
  */
-export const OFFICIAL_GAME_V28_SIMULATION_VERSION = OFFICIAL_GAME_SIMULATION_VERSION;
+export const OFFICIAL_GAME_V28_SIMULATION_VERSION = "official-game-v28" as const;
+/**
+ * Current authority: battle-presentation tutorial flags keep their source order. A constructed
+ * battle claims its `checkTutorials` event (Tutorial0, then Tutorial1) before its opening turns,
+ * and "NOT YOUR TURN" claims stay admissible while the turns they interrupt are being presented.
+ */
+export const OFFICIAL_GAME_V29_SIMULATION_VERSION = OFFICIAL_GAME_SIMULATION_VERSION;
 
 /**
  * The wire vocabulary: every command type an envelope is *allowed to name*. Membership here is not
@@ -1187,10 +1193,28 @@ export interface ContinuationAdmissionRules {
   /** official-game-v28+: a pending Save Me or Egg repeat decision admits the Silver exchange its
    * Cannot Afford Store handoff can buy, exactly where that handoff can open. */
   readonly currencyHandoffExchanges?: boolean;
+  /** official-game-v29+: a "NOT YOUR TURN" tutorial claim is admitted in every decision phase. */
+  readonly notYourTurnClaims?: boolean;
 }
 
 export function isCurrencyHandoffExchange(command: GameCommandV1): boolean {
   return command.type === "store.purchase" && CURRENCY_HANDOFF_STOCK_IDS.includes(command.stockId);
+}
+
+
+
+
+
+
+
+
+
+export const NOT_YOUR_TURN_TUTORIAL_FLAGS: readonly string[] = Object.freeze(
+  Array.from({ length: 6 }, (_unused, index) => `NotYourTurn${index + 1}`),
+);
+
+export function isNotYourTurnClaim(command: GameCommandV1): boolean {
+  return command.type === "player.claimTutorialFlag" && NOT_YOUR_TURN_TUTORIAL_FLAGS.includes(command.flag);
 }
 
 export function continuationAllowsCommand(
@@ -1199,6 +1223,7 @@ export function continuationAllowsCommand(
   rules: ContinuationAdmissionRules = {},
 ): boolean {
   const exchange = rules.currencyHandoffExchanges === true && isCurrencyHandoffExchange(command);
+  if (rules.notYourTurnClaims === true && isNotYourTurnClaim(command)) return true;
   switch (decision.type) {
     case "egg.awaitingSpin": return command.type === "egg.start";
     case "egg.spinning": return command.type === "egg.release";
@@ -2312,6 +2337,18 @@ export type OfficialGameProjectionBodyV28 = Omit<OfficialGameProjectionV28,
   "slotId" | "revision" | "updatedAt" | "logicPackId" | "simulationVersion" | "trustTier"
 > & { readonly __officialGameV28: true };
 
+/** v29 retains the v28 wire; only tutorial-flag claim timing and admission change. */
+const officialGameProjectionV29Shape = {
+  ...officialGameProjectionV28Shape,
+  simulationVersion: z.literal(OFFICIAL_GAME_V29_SIMULATION_VERSION),
+} as const;
+export const OfficialGameProjectionV29Schema = z.object(officialGameProjectionV29Shape)
+  .strict().superRefine(refineOfficialGameProjectionV24Shape);
+export type OfficialGameProjectionV29 = z.infer<typeof OfficialGameProjectionV29Schema>;
+export type OfficialGameProjectionBodyV29 = Omit<OfficialGameProjectionV29,
+  "slotId" | "revision" | "updatedAt" | "logicPackId" | "simulationVersion" | "trustTier"
+> & { readonly __officialGameV29: true };
+
 const eventBase = {
   seq: positiveInteger,
 };
@@ -2608,6 +2645,11 @@ export const OfficialGameCommandResultV28Schema = z.object({
   projection: OfficialGameProjectionV28Schema,
 }).strict().superRefine(validateCommandResultCursor);
 export type OfficialGameCommandResultV28 = z.infer<typeof OfficialGameCommandResultV28Schema>;
+export const OfficialGameCommandResultV29Schema = z.object({
+  ...gameCommandResultShape,
+  projection: OfficialGameProjectionV29Schema,
+}).strict().superRefine(validateCommandResultCursor);
+export type OfficialGameCommandResultV29 = z.infer<typeof OfficialGameCommandResultV29Schema>;
 
 export const GameErrorCodeV1Schema = z.enum([
   "AUTH_REQUIRED",

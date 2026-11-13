@@ -8,7 +8,7 @@ import { isCommandReconciliation, rejectionRequiresSceneRecovery, type CommandCo
 // swapping Pixi implementations depending on whether a profile happens to be selected.
 import "pixi.js/unsafe-eval";
 import { Graphics, type Container } from "pixi.js";
-import { OFFICIAL_GAME_V25_SIMULATION_VERSION, OFFICIAL_GAME_V26_SIMULATION_VERSION, OFFICIAL_GAME_V27_SIMULATION_VERSION, OFFICIAL_GAME_V28_SIMULATION_VERSION, type PresentationEventV1, type GameCommandV1 } from "@dib/game-protocol";
+import { OFFICIAL_GAME_V25_SIMULATION_VERSION, OFFICIAL_GAME_V26_SIMULATION_VERSION, OFFICIAL_GAME_V27_SIMULATION_VERSION, OFFICIAL_GAME_V28_SIMULATION_VERSION, OFFICIAL_GAME_V29_SIMULATION_VERSION, type PresentationEventV1, type GameCommandV1 } from "@dib/game-protocol";
 import {
   FixedStage,
   bitmapFontFile,
@@ -99,6 +99,7 @@ import {
   officialProjectionDungeonRun,
   projectionToGameState,
 } from "./authority/officialAuthoritySaveStore.js";
+import { committedBattleTutorials } from "./authority/officialBattleTutorials.js";
 import { localGuildQuestEventOption } from "./authority/questAuthorityBoundary.js";
 import {
   createOfficialDefeatRecoveryAdapter,
@@ -1472,10 +1473,27 @@ async function boot(options: BootOptions = {}): Promise<void> {
   const restartToMainMenu = (): Promise<void> => tearDownAndRestart(false);
   const restartSession = (): Promise<void> => tearDownAndRestart(true);
   const rejectedScenePrompt = createAuthorityRecoveryPrompt();
+  /**
+   * The `checkTutorials` flag the authority claimed for each battle it constructed (v29): a
+   * `player.tutorialFlagClaimed` committed right after that battle's `battle.started`. The fresh
+   * BattleNode presents exactly this event, before the turns committed with it, as the source does.
+   */
+  const officialBattleTutorials = new Map<string, string>();
+  const retainOfficialBattleTutorials = (events: readonly PresentationEventV1[]): void => {
+    for (const [battleId, flag] of committedBattleTutorials(events)) {
+      officialBattleTutorials.set(battleId, flag);
+    }
+  };
+  const officialOpeningTutorial = (battleId: string): { readonly openingTutorial?: string } => {
+    const flag = officialBattleTutorials.get(battleId);
+    return flag === undefined ? {} : { openingTutorial: flag };
+  };
   const submitOfficialCommand = async (command: GameCommandV1, hooks?: CommandCoordinatorHooks) => {
     if (officialSlot === undefined) throw new Error("Official command requires an authority slot");
     try {
-      return await officialSlot.coordinator.submit(command, hooks);
+      const result = await officialSlot.coordinator.submit(command, hooks);
+      retainOfficialBattleTutorials(result.events);
+      return result;
     } catch (error) {
       // Battle/Egg coroutines cannot resume after rejection. Hold their presentation until the
       // player acknowledges it, then rebuild from the committed projection with no local replay.
@@ -2275,6 +2293,7 @@ async function boot(options: BootOptions = {}): Promise<void> {
           : {
               authority: {
                 battleId: projectedBattle.battleId,
+                ...officialOpeningTutorial(projectedBattle.battleId),
                 replay: officialBattleReplay(projectedBattle),
                 submit: async (command) => {
                   const result = await submitOfficialCommand(command);
@@ -2623,6 +2642,7 @@ async function boot(options: BootOptions = {}): Promise<void> {
           : {
               authority: {
                 battleId: projectedBattle.battleId,
+                ...officialOpeningTutorial(projectedBattle.battleId),
                 replay: officialBattleReplay(projectedBattle),
                 submit: async (command) => {
                   const result = await submitOfficialCommand(command);
@@ -2886,6 +2906,7 @@ async function boot(options: BootOptions = {}): Promise<void> {
               : {
               authority: {
                 battleId: projectedBattle.battleId,
+                ...officialOpeningTutorial(projectedBattle.battleId),
                 replay: officialBattleReplay(projectedBattle),
                 submit: async (command) => {
                   const result = await submitOfficialCommand(command);
@@ -3308,7 +3329,8 @@ async function boot(options: BootOptions = {}): Promise<void> {
               sourceStoryRules: officialSlot.coordinator.projection.simulationVersion === OFFICIAL_GAME_V25_SIMULATION_VERSION ||
                 officialSlot.coordinator.projection.simulationVersion === OFFICIAL_GAME_V26_SIMULATION_VERSION ||
                 officialSlot.coordinator.projection.simulationVersion === OFFICIAL_GAME_V27_SIMULATION_VERSION ||
-                officialSlot.coordinator.projection.simulationVersion === OFFICIAL_GAME_V28_SIMULATION_VERSION,
+                officialSlot.coordinator.projection.simulationVersion === OFFICIAL_GAME_V28_SIMULATION_VERSION ||
+                officialSlot.coordinator.projection.simulationVersion === OFFICIAL_GAME_V29_SIMULATION_VERSION,
               navigate: async (targetPoiId: string, onIntentAccepted: () => void) => {
                 const result = await submitOfficialCommand(
                   { type: "world.navigate", targetPoiId },
@@ -4041,6 +4063,7 @@ async function boot(options: BootOptions = {}): Promise<void> {
                 presentRetainedOfficialQuestEvents();
               },
               claimTutorialFlag: submitOfficialTutorialFlag,
+              openingTutorial: (battleId: string) => officialBattleTutorials.get(battleId),
               takeInfiniteFloorEntry: takeOfficialInfiniteFloorEntry,
               egg: officialEggAuthority(),
             },

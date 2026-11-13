@@ -35,6 +35,7 @@ import {
   OFFICIAL_GAME_V25_SIMULATION_VERSION,
   OFFICIAL_GAME_V26_SIMULATION_VERSION,
   OFFICIAL_GAME_V27_SIMULATION_VERSION,
+  OFFICIAL_GAME_V28_SIMULATION_VERSION,
   OfficialGameCommandResultV12Schema,
   OfficialGameCommandResultV13Schema,
   OfficialGameCommandResultV14Schema,
@@ -52,6 +53,7 @@ import {
   OfficialGameCommandResultV26Schema,
   OfficialGameCommandResultV27Schema,
   OfficialGameCommandResultV28Schema,
+  OfficialGameCommandResultV29Schema,
   OfficialGameProjectionV12Schema,
   OfficialGameProjectionV13Schema,
   OfficialGameProjectionV14Schema,
@@ -69,8 +71,9 @@ import {
   OfficialGameProjectionV26Schema,
   OfficialGameProjectionV27Schema,
   OfficialGameProjectionV28Schema,
+  OfficialGameProjectionV29Schema,
   SlotProjectionV1Schema,
-  type OfficialGameProjectionBodyV28,
+  type OfficialGameProjectionBodyV29,
 } from "@dib/game-protocol";
 import {
   OfficialGameV12Reducer,
@@ -88,6 +91,7 @@ import {
   OfficialGameV26Reducer,
   OfficialGameV27Reducer,
   OfficialGameV28Reducer,
+  OfficialGameV29Reducer,
   createOfficialGameV12LogicPackDescriptor,
   createOfficialGameV15LogicPackDescriptor,
   createOfficialGameV16LogicPackDescriptor,
@@ -103,6 +107,7 @@ import {
   createOfficialGameV26LogicPackDescriptor,
   createOfficialGameV27LogicPackDescriptor,
   createOfficialGameV28LogicPackDescriptor,
+  createOfficialGameV29LogicPackDescriptor,
   createOfficialGameV12Support,
   migrateOfficialGameV11ToV12,
   migrateOfficialGameV12ToV13,
@@ -121,12 +126,13 @@ import {
   migrateOfficialGameV25ToV26,
   migrateOfficialGameV26ToV27,
   migrateOfficialGameV27ToV28,
+  migrateOfficialGameV28ToV29,
   OfficialGameReducer,
-  parseOfficialGameStateV28,
+  parseOfficialGameStateV29,
   officialEncounterResources,
   validateOfficialCollectionCatalog,
   validateOfficialGameSupport,
-  type OfficialGameStateV28,
+  type OfficialGameStateV29,
 } from "@dib/official-game";
 import {
   ConfigurationError,
@@ -250,7 +256,7 @@ async function serve(): Promise<void> {
     support,
     collectionCatalog: collectionProof,
   });
-  // The historical delegate descriptors are internal rules identities. Only the current v28
+  // The historical delegate descriptors are internal rules identities. Only the current v29
   // `pack` is advertised, persisted, or sent to a player.
   const v12Pack = createOfficialGameV12LogicPackDescriptor(identity.logicPackId, v12Support);
   const v15Pack = createOfficialGameV15LogicPackDescriptor(identity.logicPackId, v12Support);
@@ -266,7 +272,8 @@ async function serve(): Promise<void> {
   const v25Pack = createOfficialGameV25LogicPackDescriptor(identity.logicPackId, v12Support);
   const v26Pack = createOfficialGameV26LogicPackDescriptor(identity.logicPackId, v12Support);
   const v27Pack = createOfficialGameV27LogicPackDescriptor(identity.logicPackId, v12Support);
-  const pack = createOfficialGameV28LogicPackDescriptor(identity.logicPackId, v12Support);
+  const v28Pack = createOfficialGameV28LogicPackDescriptor(identity.logicPackId, v12Support);
+  const pack = createOfficialGameV29LogicPackDescriptor(identity.logicPackId, v12Support);
   const legacyReducer = new OfficialGameReducer({
     data,
     world,
@@ -293,13 +300,17 @@ async function serve(): Promise<void> {
   const v25Reducer = new OfficialGameV25Reducer(v24Reducer, v24Pack);
   const v26Reducer = new OfficialGameV26Reducer(data, v25Reducer, v25Pack);
   const v27Reducer = new OfficialGameV27Reducer(v26Reducer, v26Pack);
-  const reducer = new OfficialGameV28Reducer(data, v27Reducer, v27Pack);
+  const v28Reducer = new OfficialGameV28Reducer(data, v27Reducer, v27Pack);
+  const reducer = new OfficialGameV29Reducer(data, v28Reducer, v28Pack, v12Support);
   const migrationContext = { dungeonResources: legacySource } as const;
   // v24 -> v25 also repairs provable `dialogsSeen` entries from durable license and fixed-encounter
   // state, so it needs the installed worlds and dungeon resources, never a client input.
-  const migrateV27StateToCurrent = (state: unknown) => migrateOfficialGameV27ToV28({
+  const migrateV28StateToCurrent = (state: unknown) => migrateOfficialGameV28ToV29({
     data, quests, state, context: migrationContext,
   });
+  const migrateV27StateToCurrent = (state: unknown) => migrateV28StateToCurrent(migrateOfficialGameV27ToV28({
+    data, quests, state, context: migrationContext,
+  }));
   const migrateV26StateToCurrent = (state: unknown) => migrateV27StateToCurrent(migrateOfficialGameV26ToV27({
     data, quests, state, context: migrationContext,
   }));
@@ -335,17 +346,17 @@ async function serve(): Promise<void> {
   );
   // Bound to its own name rather than constructed inline: the scoreboard reads persisted
   // projections directly, because the service's slot listing deliberately summarises without them.
-  const store = new FileAuthoritativeSlotStore<OfficialGameStateV28, OfficialGameProjectionBodyV28>(
+  const store = new FileAuthoritativeSlotStore<OfficialGameStateV29, OfficialGameProjectionBodyV29>(
     {
       dataDirectory,
       logicPackId: pack.logicPackId,
       simulationVersion: pack.simulationVersion,
       worldId: world.name,
-      parseState: (value) => parseOfficialGameStateV28(data, quests, value, {
+      parseState: (value) => parseOfficialGameStateV29(data, quests, value, {
         dungeonResources: mechanicalSource,
       }),
-      parseProjection: (value) => OfficialGameProjectionV28Schema.parse(value),
-      parseCommandResult: (value) => OfficialGameCommandResultV28Schema.parse(value),
+      parseProjection: (value) => OfficialGameProjectionV29Schema.parse(value),
+      parseCommandResult: (value) => OfficialGameCommandResultV29Schema.parse(value),
       validateRecord: (record) => reducer.validatePersistedRecord(record),
       // Immutable source namespaces are retained after each upgrade and the store selects the
       // first source that exists. Keep this literal easy to review chronologically, then consult it
@@ -354,7 +365,7 @@ async function serve(): Promise<void> {
         legacySimulationMigration({
           sourceSimulationVersion: OFFICIAL_GAME_V11_SIMULATION_VERSION,
           // Each source declares the shape it was actually written in. The current-namespace
-          // parsers above are v28 and reject every earlier projection, so reusing them here would
+          // parsers above are v29 and reject every earlier projection, so reusing them here would
           // strand the very accounts the migration exists to carry forward.
           parseSourceProjection: (value) => SlotProjectionV1Schema.parse(value),
           parseSourceCommandResult: (value) => GameCommandResultV1Schema.parse(value),
@@ -641,10 +652,19 @@ async function serve(): Promise<void> {
             return { state: migratedState, projection: reducer.projectPersistedState(migratedState) };
           },
         }),
+        legacySimulationMigration({
+          sourceSimulationVersion: OFFICIAL_GAME_V28_SIMULATION_VERSION,
+          parseSourceProjection: (value) => OfficialGameProjectionV28Schema.parse(value),
+          parseSourceCommandResult: (value) => OfficialGameCommandResultV28Schema.parse(value),
+          migrate: ({ state }) => {
+            const migratedState = migrateV28StateToCurrent(state);
+            return { state: migratedState, projection: reducer.projectPersistedState(migratedState) };
+          },
+        }),
       ].reverse(),
     },
   );
-  const service = new AuthoritativeGameService<OfficialGameStateV28, OfficialGameProjectionBodyV28>({
+  const service = new AuthoritativeGameService<OfficialGameStateV29, OfficialGameProjectionBodyV29>({
     pack,
     reducer,
     validateRecord: (record) => reducer.validatePersistedRecord(record),

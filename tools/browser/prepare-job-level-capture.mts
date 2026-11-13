@@ -41,8 +41,10 @@ import {
   OfficialGameV26Reducer,
   OfficialGameV27Reducer,
   OfficialGameV28Reducer,
+  OfficialGameV29Reducer,
   createOfficialGameV27LogicPackDescriptor,
   createOfficialGameV28LogicPackDescriptor,
+  createOfficialGameV29LogicPackDescriptor,
   createOfficialGameV26LogicPackDescriptor,
   createOfficialGameV12LogicPackDescriptor,
   createOfficialGameV12Support,
@@ -123,13 +125,15 @@ const pack26 = createOfficialGameV26LogicPackDescriptor(logicPackId, v12Support)
 const v26 = new OfficialGameV26Reducer(data, v25, pack25);
 const pack27 = createOfficialGameV27LogicPackDescriptor(logicPackId, v12Support);
 const v27 = new OfficialGameV27Reducer(v26, pack26);
-// The browser client installs only the current simulation; publish the fixture in its namespace.
+// The browser client installs only the current simulation (v29); publish the fixture in its namespace.
 const pack28 = createOfficialGameV28LogicPackDescriptor(logicPackId, v12Support);
 const v28 = new OfficialGameV28Reducer(data, v27, pack27);
+const pack29 = createOfficialGameV29LogicPackDescriptor(logicPackId, v12Support);
+const v29 = new OfficialGameV29Reducer(data, v28, pack28, v12Support);
 
-type Versioned = { readonly reducer: OfficialGameV24Reducer | OfficialGameV25Reducer | OfficialGameV26Reducer | OfficialGameV27Reducer | OfficialGameV28Reducer; readonly pack: LogicPackDescriptorV1 };
+type Versioned = { readonly reducer: OfficialGameV24Reducer | OfficialGameV25Reducer | OfficialGameV26Reducer | OfficialGameV27Reducer | OfficialGameV28Reducer | OfficialGameV29Reducer; readonly pack: LogicPackDescriptorV1 };
 const V24: Versioned = { reducer: v24, pack: pack24 };
-const V28: Versioned = { reducer: v28, pack: pack28 };
+const V29: Versioned = { reducer: v29, pack: pack29 };
 
 function apply(version: Versioned, state: OfficialGameStateV24, command: GameCommandEnvelopeV1["command"]) {
   return version.reducer.apply({
@@ -308,11 +312,11 @@ function saveMeHandoffState(): OfficialGameStateV24 {
   let current = { ...state, party: party.stateSnapshot(), profile: profile.stateSnapshot(),
     battle: { ...state.battle!, encounter, replay: { ...pending, randomDraws: opening.randomDraws! } } } as OfficialGameStateV24;
   for (let guard = 0; guard < 50; guard += 1) {
-    const decision = v28.projectPersistedState(current).decision as { type: string; battleId: string; actorId: string };
+    const decision = v29.projectPersistedState(current).decision as { type: string; battleId: string; actorId: string };
     if (decision.type !== "battle.playerTurn") break;
-    current = apply(V28, current, { type: "battle.delay", battleId: decision.battleId, actorId: decision.actorId }).state;
+    current = apply(V29, current, { type: "battle.delay", battleId: decision.battleId, actorId: decision.actorId }).state;
   }
-  const decision = v28.projectPersistedState(current).decision as { type: string; canSaveMe?: boolean };
+  const decision = v29.projectPersistedState(current).decision as { type: string; canSaveMe?: boolean };
   assert.equal(decision.type, "battle.defeatRecovery");
   assert.equal(decision.canSaveMe, true, "the fixture must offer Save Me");
   assert.deepEqual({ silver: current.profile.silver, gold: current.profile.gold }, { silver: 2_000, gold: 99 });
@@ -343,8 +347,8 @@ function eggRepeatHandoffState(): OfficialGameStateV24 {
 // Isolated trusted operator fixture. Never writes to campaign namespaces.
 import { FileAuthoritativeSlotStore } from '../../apps/game-server/src/fileSlotStore.ts';
 import { loginTokenPlayerId } from '../../apps/game-server/src/invites.ts';
-import { OfficialGameProjectionV28Schema, OfficialGameCommandResultV28Schema } from '../../packages/game-protocol/src/index.ts';
-import { parseOfficialGameStateV28 } from '../../packages/official-game/src/index.ts';
+import { OfficialGameProjectionV29Schema, OfficialGameCommandResultV29Schema } from '../../packages/game-protocol/src/index.ts';
+import { parseOfficialGameStateV29 } from '../../packages/official-game/src/index.ts';
 assert(process.env.DIB_CAPTURE_FIXTURE_DIR, "Set DIB_CAPTURE_FIXTURE_DIR to the isolated server directory");
 const directory=resolve(process.env.DIB_CAPTURE_FIXTURE_DIR);
 const outputRoot=resolve(import.meta.dirname, "../../output");
@@ -361,23 +365,23 @@ const fixtures: Record<string, () => OfficialGameStateV24> = {
  'egg-repeat-handoff': eggRepeatHandoffState,
 };
 assert(fixtureKind in fixtures,`Unknown DIB_CAPTURE_FIXTURE_KIND ${fixtureKind}`);
-const state=fixtures[fixtureKind]!(), projection=v28.projectPersistedState(state);
+const state=fixtures[fixtureKind]!(), projection=v29.projectPersistedState(state);
 const store=new FileAuthoritativeSlotStore({ dataDirectory:resolve(directory,'api-data'),logicPackId,
- simulationVersion:pack28.simulationVersion,worldId:world.name,
- parseState:value=>parseOfficialGameStateV28(data,quests,value,{dungeonResources:source}),
- parseProjection:value=>OfficialGameProjectionV28Schema.parse(value),
- parseCommandResult:value=>OfficialGameCommandResultV28Schema.parse(value),
- validateRecord:record=>v28.validatePersistedRecord(record as never) });
-parseOfficialGameStateV28(data,quests,state,{dungeonResources:source});
+ simulationVersion:pack29.simulationVersion,worldId:world.name,
+ parseState:value=>parseOfficialGameStateV29(data,quests,value,{dungeonResources:source}),
+ parseProjection:value=>OfficialGameProjectionV29Schema.parse(value),
+ parseCommandResult:value=>OfficialGameCommandResultV29Schema.parse(value),
+ validateRecord:record=>v29.validatePersistedRecord(record as never) });
+parseOfficialGameStateV29(data,quests,state,{dungeonResources:source});
 if (!process.argv.includes('--write')) {
  console.log('Fixture validated (dry run). Pass --write to create an empty isolated slot.');
 } else await store.transact(playerId,'slot-1',async current=>{
  if(current)throw new Error('Refusing to replace any existing slot, including an unplayed fixture');
  const updatedAt=new Date().toISOString();
- return {record:{playerId,slotId:'slot-1',logicPackId,simulationVersion:pack28.simulationVersion,
+ return {record:{playerId,slotId:'slot-1',logicPackId,simulationVersion:pack29.simulationVersion,
  revision:1,eventCursor:0,updatedAt,state,receipts:new Map(),projection:{...projection,slotId:'slot-1',revision:1,updatedAt,
- logicPackId,simulationVersion:pack28.simulationVersion,trustTier:'official'}},value:undefined};
+ logicPackId,simulationVersion:pack29.simulationVersion,trustTier:'official'}},value:undefined};
 });
 if(process.argv.includes('--write')) console.log(fixtureKind==='job-level'
- ?'Isolated v28 fixture created; requested151, constructed150; no campaign credit'
- :`Isolated v28 ${fixtureKind} fixture created; no campaign credit`);
+ ?'Isolated v29 fixture created; requested151, constructed150; no campaign credit'
+ :`Isolated v29 ${fixtureKind} fixture created; no campaign credit`);

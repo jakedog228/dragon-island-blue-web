@@ -15,22 +15,29 @@ import * as plist from "plist";
  * candidate, so every enemy turn debits the player's single shared wallet by level*10 silver.
  * No reducer, client, or rule is changed: only which shipped monster/ability the encounter offers.
  */
-const FIXED_FIELD_TWO_ENCOUNTER = Object.freeze({
-  breeder: Object.freeze({
-    arguments: Object.freeze({ stats: Object.freeze({ MaxHP: 400, Speed: 400 }) }),
-    type: "Normal",
-  }),
-  chanceToAppear: 1,
-  exactFloor: 1,
-  monsters: Object.freeze([Object.freeze({ type: "Abomination" })]),
-});
+function fixedAbomination(attack) {
+  return {
+    breeder: {
+      arguments: { stats: { MaxHP: 400, Speed: 400, ...(attack > 0 ? { Attack: attack, Magic: attack } : {}) } },
+      type: "Normal",
+    },
+    chanceToAppear: 1,
+    exactFloor: 1,
+    monsters: [{ type: "Abomination" }],
+  };
+}
 
-function installFixedAbomination(world) {
-  const field = world.pointsOfInterest?.find((poi) => poi?.arguments?.instanceName === "1-1_Field_2");
-  assert(field, "fixture World_1-1 has no Field 2 POI");
+/**
+ * `poi` (default Field 2) receives the encounter. `attack` adds a flat Attack and Magic bonus
+ * (MoneySlap is a CommonNuke, so Magic is what lands): with `--attack=400` the first MoneySlap one-shots a fresh starter, so the battle's opening turns
+ * reach a defeat before the player's first decision (battle-opening-tutorial.playwright.mjs).
+ */
+function installFixedAbomination(world, { poi = "1-1_Field_2", attack = 0 } = {}) {
+  const field = world.pointsOfInterest?.find((candidate) => candidate?.arguments?.instanceName === poi);
+  assert(field, `fixture World_1-1 has no ${poi} POI`);
   const populator = field.arguments.encounters?.table?.["1"]?.monsterPopulator;
-  assert(populator?.arguments, "fixture Field 2 has no floor-1 monster populator");
-  populator.arguments.fixedEncounters = [FIXED_FIELD_TWO_ENCOUNTER];
+  assert(populator?.arguments, `fixture ${poi} has no floor-1 monster populator`);
+  populator.arguments.fixedEncounters = [fixedAbomination(attack)];
   return world;
 }
 
@@ -50,7 +57,7 @@ function parseXmlPlist(bytes, name) {
   return parsed;
 }
 
-export function buildMoneySlapFixture({ sourceArchive, sourceExtracted, outputArchive, outputExtracted }) {
+export function buildMoneySlapFixture({ sourceArchive, sourceExtracted, outputArchive, outputExtracted, poi, attack }) {
   for (const input of [sourceArchive, sourceExtracted]) assert(fs.existsSync(input), `missing fixture input: ${input}`);
   fs.rmSync(outputExtracted, { recursive: true, force: true });
   fs.cpSync(sourceExtracted, outputExtracted, { recursive: true });
@@ -59,7 +66,7 @@ export function buildMoneySlapFixture({ sourceArchive, sourceExtracted, outputAr
     const target = path.join(data, file);
     fs.writeFileSync(target, `${JSON.stringify(patch(JSON.parse(fs.readFileSync(target, "utf8"))), null, 2)}\n`);
   };
-  rewrite("World_1-1.json", installFixedAbomination);
+  rewrite("World_1-1.json", (world) => installFixedAbomination(world, { poi, attack }));
   rewrite("Jobs.json", onlyMoneySlap);
   // A derived convenience copy; keep it consistent so nothing reads stale Pass weights.
   if (fs.existsSync(path.join(data, "Jobs.resolved.json"))) {
@@ -78,7 +85,7 @@ export function buildMoneySlapFixture({ sourceArchive, sourceExtracted, outputAr
     return key;
   };
   const worldPath = entry("World_1-1.plist");
-  files[worldPath] = strToU8(plist.build(installFixedAbomination(parseXmlPlist(files[worldPath], worldPath))));
+  files[worldPath] = strToU8(plist.build(installFixedAbomination(parseXmlPlist(files[worldPath], worldPath), { poi, attack })));
   const jobsPath = entry("Jobs.plist");
   files[jobsPath] = strToU8(plist.build(onlyMoneySlap(parseXmlPlist(files[jobsPath], jobsPath))));
   fs.mkdirSync(path.dirname(outputArchive), { recursive: true });
@@ -87,11 +94,16 @@ export function buildMoneySlapFixture({ sourceArchive, sourceExtracted, outputAr
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [sourceArchive, sourceExtracted, outputArchive, outputExtracted] = process.argv.slice(2);
+  const positional = process.argv.slice(2).filter((arg) => !arg.startsWith("--"));
+  const option = (name) => process.argv.find((arg) => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
+  const [sourceArchive, sourceExtracted, outputArchive, outputExtracted] = positional;
   assert(sourceArchive && sourceExtracted && outputArchive && outputExtracted,
-    "usage: node moneySlapFixture.mjs <source.ipa> <source-extracted> <output.ipa> <output-extracted>");
+    "usage: node moneySlapFixture.mjs <source.ipa> <source-extracted> <output.ipa> <output-extracted> [--poi=<POI>] [--attack=<n>]");
+  const attack = Number(option("attack") ?? 0);
+  assert(Number.isSafeInteger(attack) && attack >= 0, "--attack must be a non-negative integer");
   process.stdout.write(`${JSON.stringify(buildMoneySlapFixture({
     sourceArchive: path.resolve(sourceArchive), sourceExtracted: path.resolve(sourceExtracted),
     outputArchive: path.resolve(outputArchive), outputExtracted: path.resolve(outputExtracted),
+    poi: option("poi") ?? "1-1_Field_2", attack,
   }), null, 2)}\n`);
 }

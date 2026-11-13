@@ -104,6 +104,8 @@ strict promoted-route archive validation and unit/component coverage. Online cla
 `collection.claim`, mirror only committed rewards and authority-minted monster IDs, restore claimed
 goal IDs from the projection, and route Egg rewards through the existing continuation.
 
+V29 commits battle-opening tutorial claims before the opening turns and accepts NotYourTurn claims while the resulting defeat or reward choice is pending. The client presents the committed tutorial without issuing a duplicate claim.
+
 V28 repairs the Cannot Afford Store handoff for capture cards, Save Me, and Egg repeats. Currency exchanges preserve the pending choice and synchronize the open battle wallet. Earlier simulations remain immutable.
 
 V27 pins the source 1..150 Job-construction rule in new battle replays and preserves
@@ -115,7 +117,7 @@ no client-authored state snapshots. Tokens are self-service: `POST /api/game/acc
 per client address per five minutes with a username and a server-owned public-scoreboard
 preference (editable in-game under Options → Scores), and `pnpm game:cli invite` still issues
 them directly. The raw token is never stored either way. The shipped stack (`apps/game-server/src/cli.ts` installs the
-v28 descriptor over its immutable historical delegates) advertises 45 command types covering selected world, dungeon,
+v29 descriptor over its immutable historical delegates) advertises 45 command types covering selected world, dungeon,
 player, economy, Store, Arena, Tournament, quest, and Egg-hatch operations; anything else throws
 `CAPABILITY_UNSUPPORTED`. That is the count when operator data supplies every optional system —
 `dungeon.*`, `world.usePortal`, `tournament.*`, and `collection.claim` drop out of the advertised

@@ -57,10 +57,13 @@ import {
   OfficialGameV26Reducer,
   OfficialGameV27Reducer,
   OfficialGameV28Reducer,
+  OfficialGameV29Reducer,
   createOfficialGameV27LogicPackDescriptor,
   createOfficialGameV28LogicPackDescriptor,
+  createOfficialGameV29LogicPackDescriptor,
   migrateOfficialGameV26ToV27,
   migrateOfficialGameV27ToV28,
+  migrateOfficialGameV28ToV29,
   createOfficialGameV26LogicPackDescriptor,
   migrateOfficialGameV25ToV26,
   createOfficialGameV12LogicPackDescriptor,
@@ -141,7 +144,7 @@ const v27 = new OfficialGameV27Reducer(v26, pack26);
 const pack28 = createOfficialGameV28LogicPackDescriptor(logicPackId, v12Support);
 const v28 = new OfficialGameV28Reducer(data, v27, pack27);
 
-type Versioned = { readonly reducer: OfficialGameV24Reducer | OfficialGameV25Reducer | OfficialGameV26Reducer | OfficialGameV27Reducer | OfficialGameV28Reducer; readonly pack: LogicPackDescriptorV1 };
+type Versioned = { readonly reducer: OfficialGameV24Reducer | OfficialGameV25Reducer | OfficialGameV26Reducer | OfficialGameV27Reducer | OfficialGameV28Reducer | OfficialGameV29Reducer; readonly pack: LogicPackDescriptorV1 };
 const V24: Versioned = { reducer: v24, pack: pack24 };
 const V25: Versioned = { reducer: v25, pack: pack25 };
 const V26: Versioned = { reducer: v26, pack: pack26 };
@@ -1010,5 +1013,124 @@ describe("official v28 Cannot Afford Store handoff parity", () => {
     const migrated = migrateOfficialGameV27ToV28({ data, quests, state, context: { dungeonResources: source } });
     expect(migrated).toEqual(state);
     expect(migrated).not.toBe(state);
+  });
+});
+
+const pack29 = createOfficialGameV29LogicPackDescriptor(logicPackId, v12Support);
+const v29 = new OfficialGameV29Reducer(data, v28, pack28, v12Support);
+const V29: Versioned = { reducer: v29, pack: pack29 };
+
+describe("official v29 battle-presentation tutorial claims keep the source order", () => {
+  /** Standing on a completed Field 2: navigating to Field 3 constructs a world battle. */
+  const fieldReady = (flags: readonly string[] = [], weak = false): OfficialGameStateV24 => {
+    const ready = strongState({ kind: "world", worldId: "World_1-1", poiId: "1-1_Field_2" });
+    const party = weak
+      ? new WorldTripParty(data, [{ ...member("m1", "FireCub", 1), currentHp: 1 }], 6)
+      : WorldTripParty.fromStateSnapshot(data, ready.party);
+    const profile = weak
+      ? new PlayerProfile({ ...sourceNewGameProfileDefaults("FireCub"), heroLevel: 1,
+          heroTotalHighestLevels: 1, monsterPartyLevels: [1] }, party)
+      : PlayerProfile.fromStateSnapshot(ready.profile, party.monsters().map(({ level }) => level), party);
+    for (const flag of flags) profile.claimTutorialFlag(flag);
+    return {
+      ...ready,
+      party: party.stateSnapshot(),
+      profile: profile.stateSnapshot(),
+      world: {
+        ...ready.world!,
+        completedPoiIds: ["First_City", "1-1_Turtorial_Hut_1", "1-1_Field_1", "1-1_Field_2"],
+        everCompletedPoiIds: ["First_City", "1-1_Turtorial_Hut_1", "1-1_Field_1", "1-1_Field_2"],
+        poiWins: { ...ready.world!.poiWins, "1-1_Turtorial_Hut_1": 1, "1-1_Field_1": 1, "1-1_Field_2": 1 },
+      },
+    };
+  };
+  const navigate = { type: "world.navigate", targetPoiId: "1-1_Field_3" } as const;
+  const flagsOf = (state: OfficialGameStateV24) =>
+    (state.profile as { readonly tutorialFlags?: readonly string[] }).tutorialFlags ?? [];
+  const withoutFlags = (state: OfficialGameStateV24) =>
+    ({ ...state, profile: { ...state.profile, tutorialFlags: undefined } });
+
+  it("claims Tutorial0, then Tutorial1, then nothing, inside the command that constructs the battle", () => {
+    randomSource = () => 0;
+    const first = apply(V29, fieldReady(), navigate);
+    const types = first.events.map((event) => event.type);
+    const started = types.indexOf("battle.started");
+    expect(started).toBeGreaterThanOrEqual(0);
+    // Ordered right after construction, before any turn the same command committed.
+    expect(first.events[started + 1]).toEqual({ type: "player.tutorialFlagClaimed", flag: "Tutorial0" });
+    expect(flagsOf(first.state)).toContain("Tutorial0");
+    expect(first.projection.player.tutorialFlags).toContain("Tutorial0");
+    // Nothing else differs from the immutable v28 result for the same command and draws.
+    randomSource = () => 0;
+    const historical = apply(V28, fieldReady(), navigate);
+    expect(historical.events.some((event) => event.type === "player.tutorialFlagClaimed")).toBe(false);
+    expect(withoutFlags(first.state)).toEqual(withoutFlags(historical.state));
+    expect(first.events.filter((event) => event.type !== "player.tutorialFlagClaimed")).toEqual(historical.events);
+    // The browser's own claim of the committed flag is a duplicate and stays refused.
+    expect(() => apply(V29, first.state, { type: "player.claimTutorialFlag", flag: "Tutorial0" }))
+      .toThrow(/already claimed/);
+
+    randomSource = () => 0;
+    const second = apply(V29, fieldReady(["Tutorial0"]), navigate);
+    const secondStart = second.events.findIndex((event) => event.type === "battle.started");
+    expect(second.events[secondStart + 1]).toEqual({ type: "player.tutorialFlagClaimed", flag: "Tutorial1" });
+
+    randomSource = () => 0;
+    const later = apply(V29, fieldReady(["Tutorial0", "Tutorial1"]), navigate);
+    expect(later.events.some((event) => event.type === "player.tutorialFlagClaimed")).toBe(false);
+    expect(flagsOf(later.state)).toEqual(flagsOf(fieldReady(["Tutorial0", "Tutorial1"])));
+  });
+
+  it("claims the battle's tutorial even when its opening turns already reach a defeat decision", () => {
+    randomSource = () => 0;
+    const wiped = apply(V29, fieldReady([], true), navigate);
+    expect(wiped.projection.decision.type).toBe("battle.defeatRecovery");
+    const started = wiped.events.findIndex((event) => event.type === "battle.started");
+    expect(wiped.events[started + 1]).toEqual({ type: "player.tutorialFlagClaimed", flag: "Tutorial0" });
+    // Through v28 the browser had to claim it afterwards, and the pending defeat refused that.
+    randomSource = () => 0;
+    const historical = apply(V28, fieldReady([], true), navigate);
+    expect(historical.projection.decision.type).toBe("battle.defeatRecovery");
+    expect(() => apply(V28, historical.state, { type: "player.claimTutorialFlag", flag: "Tutorial0" }))
+      .toThrow(expect.objectContaining({ code: "ACTION_NOT_ALLOWED" }));
+  });
+
+  it("admits NOT YOUR TURN claims while a defeat or Egg decision is pending, changing nothing else", () => {
+    randomSource = () => 0;
+    const defeat = apply(V29, fieldReady([], true), navigate);
+    expect(defeat.projection.decision.type).toBe("battle.defeatRecovery");
+    const claimed = apply(V29, defeat.state, { type: "player.claimTutorialFlag", flag: "NotYourTurn1" });
+    expect(claimed.events).toEqual([{ type: "player.tutorialFlagClaimed", flag: "NotYourTurn1" }]);
+    expect(flagsOf(claimed.state)).toContain("NotYourTurn1");
+    expect(withoutFlags(claimed.state)).toEqual(withoutFlags(defeat.state));
+    expect(claimed.projection.decision).toEqual(defeat.projection.decision);
+    expect(() => apply(V29, claimed.state, { type: "player.claimTutorialFlag", flag: "NotYourTurn1" }))
+      .toThrow(/already claimed/);
+    // Only the NOT YOUR TURN family is classified; the decision stays exclusive otherwise.
+    expect(() => apply(V29, defeat.state, { type: "player.claimTutorialFlag", flag: "Tutorial2" }))
+      .toThrow(expect.objectContaining({ code: "ACTION_NOT_ALLOWED" }));
+    // Historical v28 keeps refusing it.
+    expect(() => apply(V28, defeat.state, { type: "player.claimTutorialFlag", flag: "NotYourTurn1" }))
+      .toThrow(expect.objectContaining({ code: "ACTION_NOT_ALLOWED" }));
+
+    const town = strongState({ kind: "town", worldId: "World_1-1", townId: "First_City" });
+    const egg = { ...town, nextContinuationSequence: 2, pendingEgg: { schemaVersion: 1,
+      continuationId: "continuation-1", decisionId: "decision-1", kind: "gold", origin: "quest",
+      remainingRepeats: 1, phase: "awaiting-repeat-or-finish", settledPrize: { kind: "gold", amount: 50 },
+      resolution: { kind: "keep" } } } as unknown as OfficialGameStateV24;
+    const eggClaim = apply(V29, egg, { type: "player.claimTutorialFlag", flag: "NotYourTurn2" });
+    expect((eggClaim.state as { pendingEgg?: unknown }).pendingEgg).toEqual((egg as { pendingEgg?: unknown }).pendingEgg);
+    expect(eggClaim.projection.decision).toEqual(V29.reducer.projectPersistedState(egg).decision);
+    // With no pending decision the claim takes the unchanged delegated path.
+    const free = apply(V29, town, { type: "player.claimTutorialFlag", flag: "NotYourTurn1" });
+    expect(free.events).toEqual([{ type: "player.tutorialFlagClaimed", flag: "NotYourTurn1" }]);
+  });
+
+  it("migrates v28 slots without rewriting them", () => {
+    const state = migrateOfficialGameV27ToV28({ data, quests, state: crawlerCaptureState(), context: { dungeonResources: source } });
+    const migrated = migrateOfficialGameV28ToV29({ data, quests, state, context: { dungeonResources: source } });
+    expect(migrated).toEqual(state);
+    expect(migrated).not.toBe(state);
+    expect(v29.projectPersistedState(migrated)).toEqual(v28.projectPersistedState(state));
   });
 });

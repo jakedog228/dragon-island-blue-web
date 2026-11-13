@@ -24,6 +24,7 @@ import {
   OFFICIAL_GAME_V26_SIMULATION_VERSION,
   OFFICIAL_GAME_V27_SIMULATION_VERSION,
   OFFICIAL_GAME_V28_SIMULATION_VERSION,
+  OFFICIAL_GAME_V29_SIMULATION_VERSION,
   OfficialGameCommandResultV12Schema,
   OfficialGameCommandResultV13Schema,
   OfficialGameCommandResultV14Schema,
@@ -41,6 +42,7 @@ import {
   OfficialGameCommandResultV26Schema,
   OfficialGameCommandResultV27Schema,
   OfficialGameCommandResultV28Schema,
+  OfficialGameCommandResultV29Schema,
   OfficialGameProjectionV12Schema,
   OfficialGameProjectionV13Schema,
   OfficialGameProjectionV14Schema,
@@ -58,6 +60,7 @@ import {
   OfficialGameProjectionV26Schema,
   OfficialGameProjectionV27Schema,
   OfficialGameProjectionV28Schema,
+  OfficialGameProjectionV29Schema,
   PRESENTATION_EVENT_VERSION,
   RegistrationInfoV1Schema,
   ScoreboardResponseV1Schema,
@@ -86,6 +89,7 @@ import {
   type OfficialGameCommandResultV26,
   type OfficialGameCommandResultV27,
   type OfficialGameCommandResultV28,
+  type OfficialGameCommandResultV29,
   type OfficialGameProjectionV13,
   type OfficialGameProjectionV14,
   type OfficialGameProjectionV15,
@@ -102,6 +106,7 @@ import {
   type OfficialGameProjectionV26,
   type OfficialGameProjectionV27,
   type OfficialGameProjectionV28,
+  type OfficialGameProjectionV29,
   type ScoreboardResponseV1,
   type SlotProjectionV1,
 } from "@dib/game-protocol";
@@ -130,7 +135,8 @@ export type InstalledSlotProjection =
   | OfficialGameProjectionV25
   | OfficialGameProjectionV26
   | OfficialGameProjectionV27
-  | OfficialGameProjectionV28;
+  | OfficialGameProjectionV28
+  | OfficialGameProjectionV29;
 export type InstalledCommandResult =
   | GameCommandResultV1
   | OfficialGameCommandResultV13
@@ -148,7 +154,8 @@ export type InstalledCommandResult =
   | OfficialGameCommandResultV25
   | OfficialGameCommandResultV26
   | OfficialGameCommandResultV27
-  | OfficialGameCommandResultV28;
+  | OfficialGameCommandResultV28
+  | OfficialGameCommandResultV29;
 
 /** Browser/server mechanics contract. A different simulation must never be entered with this
  * client: command availability and projection semantics can otherwise fail only after gameplay
@@ -366,6 +373,9 @@ export class RemoteGameAuthority implements GameAuthority {
     if (this.pack.simulationVersion === OFFICIAL_GAME_V25_SIMULATION_VERSION) {
       return OfficialGameProjectionV25Schema.parse(value);
     }
+    if (this.pack.simulationVersion === OFFICIAL_GAME_V29_SIMULATION_VERSION) {
+      return OfficialGameProjectionV29Schema.parse(value);
+    }
     if (this.pack.simulationVersion === OFFICIAL_GAME_V28_SIMULATION_VERSION) {
       return OfficialGameProjectionV28Schema.parse(value);
     }
@@ -419,6 +429,9 @@ export class RemoteGameAuthority implements GameAuthority {
     }
     if (this.pack.simulationVersion === OFFICIAL_GAME_V25_SIMULATION_VERSION) {
       return OfficialGameCommandResultV25Schema.parse(value);
+    }
+    if (this.pack.simulationVersion === OFFICIAL_GAME_V29_SIMULATION_VERSION) {
+      return OfficialGameCommandResultV29Schema.parse(value);
     }
     if (this.pack.simulationVersion === OFFICIAL_GAME_V28_SIMULATION_VERSION) {
       return OfficialGameCommandResultV28Schema.parse(value);

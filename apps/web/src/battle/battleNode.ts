@@ -184,7 +184,7 @@ import {
   type PlotTutorialDebugState,
   type PlotTutorialHandle,
 } from "../ui/plotGameFlow.js";
-import { BATTLE_TUTORIAL_DELAY_MS } from "../ui/plotGameFlowMath.js";
+import { BATTLE_CHECK_TUTORIAL_IMAGES, BATTLE_TUTORIAL_DELAY_MS } from "../ui/plotGameFlowMath.js";
 
 /** `Monsters.json` `rendererData.scale` — the data-driven field-sprite scale (display-only
  *  passthrough on `MonsterDef.rendererData`, observed shape `{scale: number}`). */
@@ -361,6 +361,14 @@ export interface BattleNodeDeps {
     readonly battleId: string;
     readonly replay: BattleReplaySnapshotV1;
     readonly resumeExisting?: boolean;
+    /**
+     * The `checkTutorials` flag (Tutorial0/Tutorial1) the authority claimed in the same command
+     * that constructed this battle, before its opening turns (official-game-v29). Absent: this
+     * battle presents no initial tutorial. Local flags cannot decide it in Official play, because
+     * the committed claim may already have reached the retained profile through an adopted
+     * projection (a dungeon room move adopts before the battle mounts).
+     */
+    readonly openingTutorial?: string;
     submit(command: Extract<GameCommandV1, { type: `battle.${string}` }>): Promise<void>;
     claimTutorialFlag(flag: string): Promise<void>;
   };
@@ -2559,30 +2567,53 @@ export class BattleNode {
   private async presentInitialTutorials(): Promise<void> {
     await this.sleep(BATTLE_TUTORIAL_DELAY_MS);
     if (this.lifecycle.disposed) return;
-    if (!this.profile.hasTutorialFlag("Tutorial0")) {
-      await this.presentPlotTutorialIfUnseen("Tutorial0", [
-        "battleTutorial1.png",
-        "battleTutorial2.png",
-      ]);
+    if (this.authority !== undefined) {
+      // Official: the source claims this event before the battle's first turn. The authority
+      // commits the battle and its opening turns in one command, so it made the same claim in that
+      // command (v29); present exactly the event it committed. Claiming here instead would land
+      // after any decision the opening reached (a party wiped before its first turn) and be
+      // refused, though in the source the tutorial always comes first.
+      const key = this.authority.openingTutorial;
+      const images = key === undefined ? undefined : BATTLE_CHECK_TUTORIAL_IMAGES[key];
+      if (key !== undefined && images === undefined) {
+        throw new Error(`authority committed unknown battle tutorial ${key}`);
+      }
+      if (key !== undefined) await this.presentPlotTutorial(key, images!, "committed");
       return;
     }
-    await this.presentPlotTutorialIfUnseen("Tutorial1", ["catchTutorial.png"]);
+    if (!this.profile.hasTutorialFlag("Tutorial0")) {
+      await this.presentPlotTutorialIfUnseen("Tutorial0", BATTLE_CHECK_TUTORIAL_IMAGES.Tutorial0!);
+      return;
+    }
+    await this.presentPlotTutorialIfUnseen("Tutorial1", BATTLE_CHECK_TUTORIAL_IMAGES.Tutorial1!);
   }
 
   private async presentPlotTutorialIfUnseen(
     key: string,
     images: readonly string[],
   ): Promise<void> {
+    if (this.profile.hasTutorialFlag(key)) return;
+    await this.presentPlotTutorial(key, images, "claim");
+  }
+
+  /**
+   * `claim`: persist the flag, then present (local play; or a flag only this BattleNode decides).
+   * `committed`: the authority already persisted it; mirror it locally and present.
+   */
+  private async presentPlotTutorial(
+    key: string,
+    images: readonly string[],
+    ownership: "claim" | "committed",
+  ): Promise<void> {
     if (
       this.lifecycle.disposed ||
-      this.profile.hasTutorialFlag(key) ||
       images.some((image) => !this.game.assets.hasSprite(image.replace(/\.png$/i, "")))
     ) {
       return;
     }
     // Source persists the flag before allocating/presenting PlotGameFlowEvent. Official play
     // keeps that ordering across the network so a reload cannot resurrect an acknowledged page.
-    await this.authority?.claimTutorialFlag(key);
+    if (ownership === "claim") await this.authority?.claimTutorialFlag(key);
     if (this.lifecycle.disposed) return;
     this.profile.claimTutorialFlag(key);
     const handle = await showPlotTutorial({

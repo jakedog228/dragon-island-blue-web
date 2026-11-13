@@ -1,5 +1,5 @@
 // Opt-in, muted: Save Me's and the Egg repeat's Cannot Afford Store handoffs must play identically
-// Offline and Official (official-game-v28), including buying the Currency Silver exchange while the
+// Offline and Official (official-game-v29), including buying the Currency Silver exchange while the
 // saved decision stays pending.
 //
 // DIB_HANDOFF_CASE=save-me | egg-repeat (required).
@@ -269,7 +269,7 @@ try{
 
  if(official){
   await Promise.all([...receipts]);
-  assert.equal(projection.simulationVersion,'official-game-v28');
+  assert.equal(projection.simulationVersion,'official-game-v29');
   assert.deepEqual({silver:projection.player.silver,gold:projection.player.gold},{silver:2500,gold:89});
   assert.equal(projection.decision?.type===undefined||!/defeat|egg/i.test(projection.decision.type),true,`decision left pending: ${JSON.stringify(projection.decision)}`);
   const failures=commands.filter(c=>c.status>=400);

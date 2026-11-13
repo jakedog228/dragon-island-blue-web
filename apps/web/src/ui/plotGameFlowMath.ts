@@ -10,6 +10,14 @@ export const PLOT_OK_MOVE_MS = 750;
 export const PLOT_EARLY_FINISH_MS = 2_000;
 export const BATTLE_TUTORIAL_DELAY_MS = 2_000;
 
+
+
+
+export const BATTLE_CHECK_TUTORIAL_IMAGES: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  Tutorial0: Object.freeze(["battleTutorial1.png", "battleTutorial2.png"]),
+  Tutorial1: Object.freeze(["catchTutorial.png"]),
+});
+
 export interface PlotPageLayout {
   readonly screen: { readonly w: number; readonly h: number };
   readonly background: { readonly x: number; readonly y: number };
