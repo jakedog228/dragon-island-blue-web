@@ -94,9 +94,6 @@ export interface StoreFlowOptions {
   readonly onBlocked: () => void;
   readonly onClose: () => void;
   readonly onFirstShop: () => void | Promise<void>;
-  /** A recovery continuation may show Store category 3 while the authority admits no purchase
-   * command. When present, Buy fails closed through Store's existing purchase-error popup. */
-  readonly purchaseUnavailableMessage?: string;
   readonly purchase: (
     stock: StoreStock,
     quantity: number,
@@ -760,11 +757,6 @@ export class StoreFlow extends Container {
   private async performBuy(): Promise<void> {
     const stock = this.selected();
     if (this.category === 0 || stock === undefined || this.purchasePending) return;
-    if (this.opts.purchaseUnavailableMessage !== undefined) {
-      this.opts.onBlocked();
-      await this.showPurchaseError(this.opts.purchaseUnavailableMessage);
-      return;
-    }
     if (stock.kind === "iapGold") {
 
 

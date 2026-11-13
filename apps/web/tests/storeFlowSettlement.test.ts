@@ -257,35 +257,6 @@ describe("StoreFlow settlement presentation gates", () => {
     expect(profile.stateSnapshot()).toEqual(before);
   });
 
-  it("fails closed before checkout when a pending authority decision forbids purchases", async () => {
-    let purchaseCalls = 0;
-    let blockedCalls = 0;
-    const { flow } = await confirmationFlow({
-      purchaseUnavailableMessage: "Purchases are unavailable during recovery.",
-      onBlocked: () => { blockedCalls += 1; },
-      purchase: () => {
-        purchaseCalls += 1;
-        throw new Error("authority-pinned Store must not submit a purchase");
-      },
-      present: () => undefined,
-    });
-    const internal = flow as {
-      category: number;
-      selectedIndex: number;
-      performBuy(): Promise<void>;
-      showPurchaseError(message: string): Promise<void>;
-    };
-    internal.category = 1;
-    internal.selectedIndex = 0;
-    const purchaseError = vi.spyOn(internal, "showPurchaseError").mockResolvedValue();
-
-    await internal.performBuy();
-
-    expect(blockedCalls).toBe(1);
-    expect(purchaseCalls).toBe(0);
-    expect(purchaseError).toHaveBeenCalledWith("Purchases are unavailable during recovery.");
-  });
-
   it("closes checkout, presents the Egg receipt, then mounts the hatch without closing Store", async () => {
     popupHarness.presses.push("Purchase");
     const order: string[] = [];
@@ -341,7 +312,6 @@ async function confirmationFlow(options: {
   readonly purchase: (stock: StoreStock, quantity: number) => StorePurchaseResult;
   readonly present: (items: readonly StoreReceivedItem[]) => void | Promise<void>;
   readonly onEggPurchased?: (kind: "silver" | "gold") => void | Promise<void>;
-  readonly purchaseUnavailableMessage?: string;
   readonly onBlocked?: () => void;
 }): Promise<{ readonly flow: object; readonly profile: PlayerProfile }> {
   const profile = new PlayerProfile({
@@ -390,9 +360,6 @@ async function confirmationFlow(options: {
     onBlocked: options.onBlocked ?? (() => undefined),
     onClose: () => undefined,
     onFirstShop: () => undefined,
-    ...(options.purchaseUnavailableMessage === undefined
-      ? {}
-      : { purchaseUnavailableMessage: options.purchaseUnavailableMessage }),
     purchase: options.purchase,
     presentCommittedRewards: options.present,
     onEggPurchased: options.onEggPurchased ?? (() => undefined),

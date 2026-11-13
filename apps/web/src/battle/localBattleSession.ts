@@ -32,8 +32,35 @@ export function mirrorLocalCapturePurchaseToBattleWallet(
   }
 }
 
-/** Mirror successful battle-owned wallet mutations into the local durable profile.
- * Official authority settles the same event in its reducer and must not call this seam. */
+/**
+ * Native has one `UserSavedData` wallet, so silver bought in the Cannot Afford Store handoff
+ * (a Currency Silver exchange) is spendable by the open battle at once. `silverBeforeStore` is the
+ * profile wallet when the handoff opened; only the Store can change it while it is open, and only
+ * by adding silver. Credit exactly that gain, then require the battle copy to equal the profile
+ * wallet again, as it does at every player decision. Official v28 commits the identical
+ * `externalSilverCredit` to its replay; this keeps the presentation session in step with it.
+ */
+export function creditStoreHandoffSilverToBattleWallet(
+  session: Pick<BattleSession, "silver" | "applyExternalSilverCredit">,
+  profile: Pick<BattlePlayerProfile, "snapshot">,
+  silverBeforeStore: number,
+): number {
+  const gained = profile.snapshot().silver - silverBeforeStore;
+  if (!Number.isSafeInteger(gained) || gained < 0) {
+    throw new Error(`Store handoff changed the shared silver wallet by ${gained}`);
+  }
+  if (gained > 0) session.applyExternalSilverCredit(gained);
+  if (session.silver !== profile.snapshot().silver) {
+    throw new Error(
+      `battle wallet ${session.silver} disagrees with the shared wallet ${profile.snapshot().silver}`,
+    );
+  }
+  return gained;
+}
+
+/** Mirror each committed battle-owned wallet debit (`silverSpent`) into the retained profile,
+ * exactly once, at its presentation point. Offline the profile is the wallet; Official has already
+ * settled the same event in its reducer, so this keeps the renderer mirror equal to it. */
 export function settleLocalBattleWalletEvents(
   profile: Pick<BattlePlayerProfile, "snapshot" | "spendSilver">,
   events: readonly BattleEvent[],

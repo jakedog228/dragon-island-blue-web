@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   GAME_PROTOCOL_VERSION,
+  OFFICIAL_GAME_V27_SIMULATION_VERSION,
+  OFFICIAL_GAME_V28_SIMULATION_VERSION,
   type GameCommandEnvelopeV1,
   type GameCommandResultV1,
   type LogicPackDescriptorV1,
@@ -12,6 +14,7 @@ import {
   CommandCoordinator,
   CommandRecoveredBeforeNewIntentError,
   CommandStateResyncedError,
+  rejectionRequiresSceneRecovery,
 } from "../src/authority/commandCoordinator.js";
 import {
   RemoteGameAuthorityError,
@@ -120,6 +123,24 @@ describe("CommandCoordinator", () => {
     expect(send.mock.calls[0]![1].command).toEqual({ type: "egg.start" });
   });
 
+  it("admits the Cannot Afford Store exchange during Save Me / Egg repeat only on a v28 slot", async () => {
+    const saveMe = { type: "battle.defeatRecovery", decisionId: "defeat-decision", battleId: "battle-1",
+      canSaveMe: true } as const;
+    const exchange = { type: "store.purchase", stockId: "silver-500", quantity: 1 } as const;
+    const send = vi.fn(async (_slot: string, envelope: GameCommandEnvelopeV1) => result(envelope));
+    const v27 = new CommandCoordinator(authority(send), "slot-1",
+      { ...projection(1), simulationVersion: OFFICIAL_GAME_V27_SIMULATION_VERSION, decision: saveMe } as never);
+    await expect(v27.submit(exchange)).rejects.toBeInstanceOf(CommandContinuationRequiredError);
+    expect(send).not.toHaveBeenCalled();
+    const v28 = new CommandCoordinator(authority(send), "slot-1",
+      { ...projection(1), simulationVersion: OFFICIAL_GAME_V28_SIMULATION_VERSION, decision: saveMe } as never);
+    // Ordinary Store stock stays refused; the exchange carries the pending decision identity.
+    await expect(v28.submit({ ...exchange, stockId: "card-1" })).rejects.toBeInstanceOf(CommandContinuationRequiredError);
+    await v28.submit(exchange);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]![1]).toMatchObject({ expectedDecisionId: "defeat-decision", command: exchange });
+  });
+
   it("recovers an uncertain command before a startup resync and clears a definitive refusal", async () => {
     let reachable = false;
     const seen: GameCommandEnvelopeV1[] = [];
@@ -206,6 +227,34 @@ describe("CommandCoordinator", () => {
       .rejects.toBeInstanceOf(CommandStateResyncedError);
     expect(reconciled).toHaveBeenCalledOnce();
     expect(command).not.toHaveBeenCalled();
+  });
+
+  it("leaves an unaffordable capture card, Save Me, or Egg repeat to its owner's Cannot Afford flow", () => {
+    // Playtest report: tapping the 250-silver card with 242 silver showed "The server rejected
+    // this action" because the shell converted the typed refusal into a scene restore.
+    const funds = new RemoteGameAuthorityError("INSUFFICIENT_FUNDS", "cannot afford this capture card", false);
+    const capture = {
+      type: "battle.attemptCapture", battleId: "battle-1", actorId: "a", targetId: "t", cardLevel: 2,
+    } as const;
+    const saveMe = { type: "battle.resolveDefeat", battleId: "battle-1", recovery: "saveMe" } as const;
+    expect(rejectionRequiresSceneRecovery(capture, funds)).toBe(false);
+    expect(rejectionRequiresSceneRecovery(saveMe, funds)).toBe(false);
+    expect(rejectionRequiresSceneRecovery({ type: "egg.repeat" }, funds)).toBe(false);
+
+    // Every other non-retryable Battle/Egg refusal still ends the presentation coroutine.
+    const notAllowed = new RemoteGameAuthorityError("ACTION_NOT_ALLOWED", "capture target is not available", false);
+    expect(rejectionRequiresSceneRecovery(capture, notAllowed)).toBe(true);
+    expect(rejectionRequiresSceneRecovery(
+      { type: "battle.delay", battleId: "battle-1", actorId: "a" }, funds)).toBe(true);
+    expect(rejectionRequiresSceneRecovery({ type: "egg.finish" }, funds)).toBe(true);
+    expect(rejectionRequiresSceneRecovery({ type: "egg.repeat" }, notAllowed)).toBe(true);
+    expect(rejectionRequiresSceneRecovery(
+      capture, new CommandContinuationRequiredError("battle.attemptCapture", projection(1).decision))).toBe(true);
+
+    // Retryable transport failures and non-scene commands are not scene recoveries.
+    expect(rejectionRequiresSceneRecovery(capture, new RemoteGameAuthorityError("INTERNAL", "down", true))).toBe(false);
+    expect(rejectionRequiresSceneRecovery({ type: "world.navigate", targetPoiId: "Forest" }, notAllowed)).toBe(false);
+    expect(rejectionRequiresSceneRecovery(capture, new Error("local"))).toBe(false);
   });
 
   it("rejects a second mutation while one is pending", async () => {

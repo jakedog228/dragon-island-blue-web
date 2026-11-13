@@ -75,7 +75,7 @@ try{
  assert(done,'Capture did not reach victory');
  if(official){
   await Promise.all([...receipts]);
-  assert.equal(projection.simulationVersion,'official-game-v27');
+  assert.equal(projection.simulationVersion,'official-game-v28');
   assert.equal(projection.player.party.filter(m=>m.shortType==='Centurion'&&m.level===150).length,1);
   const committed=structuredClone(projection);
   await page.reload();await onlineGate();

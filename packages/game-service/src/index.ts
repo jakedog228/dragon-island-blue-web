@@ -19,6 +19,7 @@ import {
   OfficialGameCommandResultV25Schema,
   OfficialGameCommandResultV26Schema,
   OfficialGameCommandResultV27Schema,
+  OfficialGameCommandResultV28Schema,
   OfficialGameProjectionV12Schema,
   OfficialGameProjectionV13Schema,
   OfficialGameProjectionV14Schema,
@@ -35,6 +36,7 @@ import {
   OfficialGameProjectionV25Schema,
   OfficialGameProjectionV26Schema,
   OfficialGameProjectionV27Schema,
+  OfficialGameProjectionV28Schema,
   OFFICIAL_GAME_V12_SIMULATION_VERSION,
   LogicPackDescriptorV1Schema,
   SlotProjectionV1Schema,
@@ -58,6 +60,7 @@ import {
   OFFICIAL_GAME_V25_SIMULATION_VERSION,
   OFFICIAL_GAME_V26_SIMULATION_VERSION,
   OFFICIAL_GAME_V27_SIMULATION_VERSION,
+  OFFICIAL_GAME_V28_SIMULATION_VERSION,
   type OfficialGameCommandResultV12,
   type OfficialGameCommandResultV13,
   type OfficialGameCommandResultV14,
@@ -74,6 +77,7 @@ import {
   type OfficialGameCommandResultV25,
   type OfficialGameCommandResultV26,
   type OfficialGameCommandResultV27,
+  type OfficialGameCommandResultV28,
   type OfficialGameProjectionBodyV12,
   type OfficialGameProjectionBodyV13,
   type OfficialGameProjectionBodyV14,
@@ -90,6 +94,7 @@ import {
   type OfficialGameProjectionBodyV25,
   type OfficialGameProjectionBodyV26,
   type OfficialGameProjectionBodyV27,
+  type OfficialGameProjectionBodyV28,
   type OfficialGameProjectionV12,
   type OfficialGameProjectionV13,
   type OfficialGameProjectionV14,
@@ -106,6 +111,7 @@ import {
   type OfficialGameProjectionV25,
   type OfficialGameProjectionV26,
   type OfficialGameProjectionV27,
+  type OfficialGameProjectionV28,
   type SlotProjectionV1,
   type UnsequencedPresentationEventV1,
 } from "@dib/game-protocol";
@@ -132,11 +138,14 @@ export type ProjectionBody =
   | OfficialGameProjectionBodyV24
   | OfficialGameProjectionBodyV25
   | OfficialGameProjectionBodyV26
-  | OfficialGameProjectionBodyV27;
+  | OfficialGameProjectionBodyV27
+  | OfficialGameProjectionBodyV28;
 // v13+ bodies share their core shape; their envelope version is added only after reduction. Keep
 // their correlated wire as a union while selecting the exact parser from the installed pack.
 export type ProjectionForBody<P extends ProjectionBody> = P extends OfficialGameProjectionBodyV13
-  ? P extends OfficialGameProjectionBodyV27
+  ? P extends OfficialGameProjectionBodyV28
+    ? OfficialGameProjectionV28
+    : P extends OfficialGameProjectionBodyV27
     ? OfficialGameProjectionV27
     : P extends OfficialGameProjectionBodyV26
     ? OfficialGameProjectionV26
@@ -159,7 +168,9 @@ export type ProjectionForBody<P extends ProjectionBody> = P extends OfficialGame
     ? OfficialGameProjectionV12
     : SlotProjectionV1;
 export type CommandResultForBody<P extends ProjectionBody> = P extends OfficialGameProjectionBodyV13
-  ? P extends OfficialGameProjectionBodyV27
+  ? P extends OfficialGameProjectionBodyV28
+    ? OfficialGameCommandResultV28
+    : P extends OfficialGameProjectionBodyV27
     ? OfficialGameCommandResultV27
     : P extends OfficialGameProjectionBodyV26
     ? OfficialGameCommandResultV26
@@ -407,6 +418,7 @@ export class AuthoritativeGameService<S, P extends ProjectionBody = ProjectionBo
       && pack.simulationVersion !== OFFICIAL_GAME_V25_SIMULATION_VERSION
       && pack.simulationVersion !== OFFICIAL_GAME_V26_SIMULATION_VERSION
       && pack.simulationVersion !== OFFICIAL_GAME_V27_SIMULATION_VERSION
+      && pack.simulationVersion !== OFFICIAL_GAME_V28_SIMULATION_VERSION
     ) {
       throw new GameServiceError(
         "PACK_UNAVAILABLE",
@@ -725,6 +737,10 @@ export class AuthoritativeGameService<S, P extends ProjectionBody = ProjectionBo
         const parsed = OfficialGameProjectionV25Schema.parse(value);
         return parsed as ProjectionForBody<P>;
       }
+      if (this.pack.simulationVersion === OFFICIAL_GAME_V28_SIMULATION_VERSION) {
+        const parsed = OfficialGameProjectionV28Schema.parse(value);
+        return parsed as ProjectionForBody<P>;
+      }
       if (this.pack.simulationVersion === OFFICIAL_GAME_V27_SIMULATION_VERSION) {
         const parsed = OfficialGameProjectionV27Schema.parse(value);
         return parsed as ProjectionForBody<P>;
@@ -800,6 +816,10 @@ export class AuthoritativeGameService<S, P extends ProjectionBody = ProjectionBo
       }
       if (this.pack.simulationVersion === OFFICIAL_GAME_V25_SIMULATION_VERSION) {
         const parsed = OfficialGameCommandResultV25Schema.parse(value);
+        return parsed as CommandResultForBody<P>;
+      }
+      if (this.pack.simulationVersion === OFFICIAL_GAME_V28_SIMULATION_VERSION) {
+        const parsed = OfficialGameCommandResultV28Schema.parse(value);
         return parsed as CommandResultForBody<P>;
       }
       if (this.pack.simulationVersion === OFFICIAL_GAME_V27_SIMULATION_VERSION) {

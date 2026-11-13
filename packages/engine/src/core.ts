@@ -1895,6 +1895,26 @@ export class BattleCore {
     this.silverAmount -= amount;
   }
 
+  /**
+   * Silver added to the shared save wallet from outside the battle while a player decision is
+   * open: a Currency-category Silver exchange bought through the Store handoff that an
+   * unaffordable capture card opens. Native has one `UserSavedData` wallet, so the battle sees the
+   * new balance at once; the port's battle copy must be credited at the same transcript position.
+   * Like the debit, it emits no battle event.
+   */
+  applyExternalSilverCredit(amount: number): void {
+    if (!Number.isSafeInteger(amount) || amount <= 0) {
+      throw new Error(`BattleCore.applyExternalSilverCredit: invalid amount ${amount}`);
+    }
+    const next = this.silverAmount + amount;
+    if (!Number.isSafeInteger(next)) {
+      throw new Error(`BattleCore.applyExternalSilverCredit: wallet ${this.silverAmount} + ${amount} overflows`);
+    }
+    this.silverAmount = next;
+  }
+
+
+
 
   private moveLivingToFront(sourceId: string, targetId: string): void {
     const target = this.livingOrThrow(targetId);

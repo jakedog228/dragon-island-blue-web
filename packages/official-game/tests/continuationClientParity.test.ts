@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  continuationAllowsCommand, CurrentGameCommandV1Schema, GAME_COMMAND_TYPES_V1,
+  continuationAllowsCommand, CurrentGameCommandV1Schema, CURRENCY_HANDOFF_STOCK_IDS, GAME_COMMAND_TYPES_V1,
   OfficialEggContinuationV1Schema,
   type DecisionViewV1, type OfficialEggContinuationV1, type OfficialDefeatDecisionV1,
 } from "@dib/game-protocol";
@@ -18,9 +18,16 @@ const sample: Record<string, unknown> = {
   goalId: "goal", heldFrames: 100, resolution: { kind: "keep" }, questId: "quest", eventId: "event",
   choiceId: "choice",
 };
-const commands = CurrentGameCommandV1Schema.options.map(schema => schema.parse(Object.fromEntries(
-  Object.keys(schema.shape).map(key => [key, key === "type" ? schema.shape.type.value : sample[key]]),
-)));
+const commands = [
+  ...CurrentGameCommandV1Schema.options.map(schema => schema.parse(Object.fromEntries(
+    Object.keys(schema.shape).map(key => [key, key === "type" ? schema.shape.type.value : sample[key]]),
+  ))),
+  // v28: the Cannot Afford Store handoff's Currency exchanges, plus ordinary Store stock that is
+  // never admitted during an exclusive decision.
+  ...[...CURRENCY_HANDOFF_STOCK_IDS, "card-1", "iap-gold-1"].map(stockId =>
+    CurrentGameCommandV1Schema.parse({ type: "store.purchase", stockId, quantity: 1 })),
+];
+const ruleSets = [{}, { currencyHandoffExchanges: true }] as const;
 const prize = { kind: "gold", amount: 1 } as const;
 const common = { schemaVersion: 1, continuationId: "continuation", decisionId: "decision",
   kind: "silver", origin: "collection", remainingRepeats: 1 } as const;
@@ -41,10 +48,10 @@ const types = {
 
 describe("client exclusive-decision policy versus immutable server admission", () => {
   it("covers the entire current wire vocabulary", () => {
-    expect(commands.map(c => c.type).sort()).toEqual([...GAME_COMMAND_TYPES_V1].sort());
+    expect([...new Set(commands.map(c => c.type))].sort()).toEqual([...GAME_COMMAND_TYPES_V1].sort());
   });
-  for (const egg of eggs) {
-    it(`agrees for every command during ${egg.phase} (${egg.remainingRepeats} repeats)`, () => {
+  for (const rules of ruleSets) for (const egg of eggs) {
+    it(`agrees for every command during ${egg.phase} (${egg.remainingRepeats} repeats, ${JSON.stringify(rules)})`, () => {
       const { schemaVersion: _schema, phase, ...fields } = egg;
       const decision = { type: types[phase], ...fields } as DecisionViewV1;
       const state = { pendingEgg: egg };
@@ -52,13 +59,26 @@ describe("client exclusive-decision policy versus immutable server admission", (
       const before = structuredClone(state);
       for (const command of commands) {
         let admitted = true;
-        try { assertOfficialGameV12CommandAdmitted(state, command); } catch { admitted = false; }
-        expect(continuationAllowsCommand(decision, command), command.type).toBe(admitted);
+        try { assertOfficialGameV12CommandAdmitted(state, command, rules); } catch { admitted = false; }
+        expect(continuationAllowsCommand(decision, command, rules), JSON.stringify(command)).toBe(admitted);
       }
       expect(state).toEqual(before);
     });
   }
-  it.each([false, true])("matches defeat eligibility and battle identity (Save Me: %s)", canSaveMe => {
+  it("admits the handoff exchange only for a repeat-eligible Egg or a Save Me offer, and only under v28 rules", () => {
+    const exchange = CurrentGameCommandV1Schema.parse({ type: "store.purchase", stockId: "silver-500", quantity: 1 });
+    const repeatable = eggs.find(egg => egg.phase === "awaiting-repeat-or-finish" && egg.remainingRepeats === 1)!;
+    const { schemaVersion: _schema, phase: _phase, ...fields } = repeatable;
+    const decision = { type: "egg.awaitingRepeatOrFinish", ...fields } as DecisionViewV1;
+    expect(continuationAllowsCommand(decision, exchange)).toBe(false);
+    expect(continuationAllowsCommand(decision, exchange, { currencyHandoffExchanges: true })).toBe(true);
+    for (const canSaveMe of [false, true]) {
+      const defeat: DecisionViewV1 = { type: "battle.defeatRecovery", battleId: "battle", decisionId: "decision", canSaveMe };
+      expect(continuationAllowsCommand(defeat, exchange, { currencyHandoffExchanges: true })).toBe(canSaveMe);
+      expect(continuationAllowsCommand(defeat, exchange)).toBe(false);
+    }
+  });
+  it.each(ruleSets.flatMap(rules => [false, true].map(canSaveMe => [canSaveMe, rules] as const)))("matches defeat eligibility and battle identity (Save Me: %s, rules %j)", (canSaveMe, rules) => {
     const pendingDefeat: OfficialDefeatDecisionV1 = {
       schemaVersion: 1, kind: "defeat", battleId: "battle", decisionId: "decision", canSaveMe,
     };
@@ -68,8 +88,8 @@ describe("client exclusive-decision policy versus immutable server admission", (
     for (const command of candidates) {
       const intent = CurrentGameCommandV1Schema.parse(command);
       let admitted = true;
-      try { assertOfficialGameV12CommandAdmitted({ pendingDefeat }, intent); } catch { admitted = false; }
-      expect(continuationAllowsCommand(decision, intent), JSON.stringify(intent)).toBe(admitted);
+      try { assertOfficialGameV12CommandAdmitted({ pendingDefeat }, intent, rules); } catch { admitted = false; }
+      expect(continuationAllowsCommand(decision, intent, rules), JSON.stringify(intent)).toBe(admitted);
     }
   });
 });

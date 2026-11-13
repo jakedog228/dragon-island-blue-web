@@ -40,7 +40,7 @@ const createSession = async () => {
   return response.json();
 };
 let apiSession = await createSession();
-assert.equal(apiSession.pack.simulationVersion, "official-game-v25");
+assert.equal(apiSession.pack.simulationVersion, "official-game-v28");
 const authHeaders = () => ({
   Authorization: `Bearer ${apiSession.token}`,
   "Content-Type": "application/json",
@@ -436,6 +436,20 @@ try {
     fullPage: true,
     timeout: 120_000,
   });
+  // A first-use style-0 editor presents the one-time Tutorial4 plot over itself and holds its own
+  // input disabled until that tutorial is done (WorldNode.openPartyEditor), so a close tap before
+  // then is correctly ignored. Dismiss the tutorial, then wait for the editor to own input again.
+  for (let pageIndex = 0; pageIndex < 8; pageIndex++) {
+    const tutorialState = await waitFor(
+      (value) => value.tutorial?.okReady === true ||
+        (value.tutorial === undefined && value.overlay?.inputEnabled === true),
+      "party editor tutorial did not become dismissible",
+    );
+    if (tutorialState.tutorial === undefined) break;
+    await page.keyboard.press("Enter");
+    await advance(25);
+  }
+  assert.equal((await state()).overlay?.inputEnabled, true, "party editor never regained input");
   const partyEditorClose = await pixiCenter("partyEditorClose");
   assert(partyEditorClose, "Official party editor close control was not mounted");
   await clickStagePoint(partyEditorClose);

@@ -86,6 +86,7 @@ import {
   OFFICIAL_GAME_V25_SIMULATION_VERSION,
   OFFICIAL_GAME_V26_SIMULATION_VERSION,
   OFFICIAL_GAME_V27_SIMULATION_VERSION,
+  OFFICIAL_GAME_V28_SIMULATION_VERSION,
   OFFICIAL_EGG_POOL_MAX_ENTRIES,
   CollectionClaimsV1Schema,
   CurrentLogicPackDescriptorV1Schema,
@@ -108,8 +109,11 @@ import {
   OfficialGameProjectionV25Schema,
   OfficialGameProjectionV26Schema,
   OfficialGameProjectionV27Schema,
+  OfficialGameProjectionV28Schema,
   SlotProjectionV1Schema,
   CurrentGameCommandV1Schema,
+  isCurrencyHandoffExchange,
+  type ContinuationAdmissionRules,
   type GameCommandV1,
   type CurrentGameCommandV1,
   type CollectionClaimsV1,
@@ -132,6 +136,7 @@ import {
   type OfficialGameProjectionBodyV25,
   type OfficialGameProjectionBodyV26,
   type OfficialGameProjectionBodyV27,
+  type OfficialGameProjectionBodyV28,
   type OfficialGameProjectionV13,
   type OfficialGameProjectionV14,
   type OfficialGameProjectionV15,
@@ -147,6 +152,7 @@ import {
   type OfficialGameProjectionV25,
   type OfficialGameProjectionV26,
   type OfficialGameProjectionV27,
+  type OfficialGameProjectionV28,
   type OfficialGameProjectionV12,
   type OfficialDefeatDecisionV1,
   type OfficialDungeonBattleReturnV1,
@@ -178,6 +184,7 @@ import {
   storeWholeStars,
   type PlayerLicenseType,
   type PlayerProfileStateSnapshot,
+  type StorePurchaseResult,
   type StoreStock,
 } from "@dib/player-domain";
 import {
@@ -2366,9 +2373,13 @@ export function parseOfficialGameProjectionV12(
 export function assertOfficialGameV12CommandAdmitted(
   state: Pick<OfficialGameStateV12, "pendingEgg" | "pendingDefeat">,
   command: GameCommandV1 | CurrentGameCommandV1,
+  rules: ContinuationAdmissionRules = {},
 ): void {
   const currentCommand = CurrentGameCommandV1Schema.parse(command);
   validateOfficialGameV12ContinuationFields(state);
+  // v28+: the Cannot Afford Store handoff that Save Me / Egg repeat opens can buy its Silver
+  // exchange while the decision stays pending. `continuationAllowsCommand` mirrors this exactly.
+  const exchange = rules.currencyHandoffExchanges === true && isCurrencyHandoffExchange(currentCommand);
   if (state.pendingEgg !== undefined) {
     const allowed = state.pendingEgg.phase === "awaiting-spin"
       ? currentCommand.type === "egg.start"
@@ -2377,7 +2388,8 @@ export function assertOfficialGameV12CommandAdmitted(
         : state.pendingEgg.phase === "awaiting-prize-resolution"
           ? currentCommand.type === "egg.resolvePrize"
           : currentCommand.type === "egg.finish" || (
-              currentCommand.type === "egg.repeat" && state.pendingEgg.remainingRepeats === 1
+              state.pendingEgg.remainingRepeats === 1 &&
+              (currentCommand.type === "egg.repeat" || exchange)
             );
     if (!allowed) {
       throw new GameServiceError(
@@ -2388,6 +2400,15 @@ export function assertOfficialGameV12CommandAdmitted(
     return;
   }
   if (state.pendingDefeat !== undefined) {
+    if (exchange) {
+      if (!state.pendingDefeat.canSaveMe) {
+        throw new GameServiceError(
+          "ACTION_NOT_ALLOWED",
+          "pending defeat without Save Me has no Store handoff",
+        );
+      }
+      return;
+    }
     if (currentCommand.type !== "battle.resolveDefeat") {
       throw new GameServiceError(
         "ACTION_NOT_ALLOWED",
@@ -10761,6 +10782,242 @@ export class OfficialGameV27Reducer implements GameCommandReducer<OfficialGameSt
   }
 }
 
+/** v28 retains v27 state and wire shapes; battle replays may carry `externalSilverCredit`. */
+export type OfficialGameStateV28 = OfficialGameStateV27;
+
+export function parseOfficialGameStateV28(
+  data: GameData,
+  quests: QuestCatalog,
+  value: unknown,
+  context: OfficialGameStateParseContext = {},
+): OfficialGameStateV28 {
+  return parseOfficialGameStateV27(data, quests, value, context);
+}
+
+export function cloneOfficialGameStateV28(
+  data: GameData,
+  quests: QuestCatalog,
+  state: unknown,
+  context: OfficialGameStateParseContext = {},
+): OfficialGameStateV28 {
+  return parseOfficialGameStateV28(data, quests, structuredClone(state), context);
+}
+
+export function parseOfficialGameProjectionV28(value: unknown): OfficialGameProjectionBodyV28 {
+  assertJsonSafeTree(value, "official v28 projection");
+  assertPlainObject(value, "official v28 projection");
+  for (const key of ["slotId", "revision", "updatedAt", "logicPackId", "simulationVersion", "trustTier"]) {
+    if (Object.prototype.hasOwnProperty.call(value, key)) {
+      throw new Error(`official v28 projection body contains envelope field ${key}`);
+    }
+  }
+  const parsed = OfficialGameProjectionV28Schema.parse({
+    slotId: "slot-1",
+    revision: 1,
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    logicPackId: `logic-v1:${"0".repeat(64)}`,
+    simulationVersion: OFFICIAL_GAME_V28_SIMULATION_VERSION,
+    trustTier: "official",
+    ...(value as Record<string, unknown>),
+  });
+  return structuredClone(
+    projectionBody(parsed as unknown as OfficialGameProjectionV28),
+  ) as unknown as OfficialGameProjectionBodyV28;
+}
+
+export function projectOfficialGameStateV28(
+  body: OfficialGameProjectionBodyV27,
+): OfficialGameProjectionBodyV28 {
+  return parseOfficialGameProjectionV28(body);
+}
+
+/** v27 state is already valid v28 state: no committed replay or wallet is rewritten. */
+export function migrateOfficialGameV27ToV28(options: {
+  readonly data: GameData; readonly quests: QuestCatalog; readonly state: unknown;
+  readonly context?: OfficialGameStateParseContext;
+}): OfficialGameStateV28 {
+  return cloneOfficialGameStateV28(options.data, options.quests, options.state, options.context);
+}
+
+export function createOfficialGameV28LogicPackDescriptor(
+  logicPackId: LogicPackDescriptorV1["logicPackId"], support: OfficialGameV12SupportReport,
+): LogicPackDescriptorV1 {
+  return Object.freeze(CurrentLogicPackDescriptorV1Schema.parse({
+    ...createOfficialGameV27LogicPackDescriptor(logicPackId, support),
+    simulationVersion: OFFICIAL_GAME_V28_SIMULATION_VERSION,
+  }));
+}
+
+/** Where a source Cannot Afford Store handoff can be open, and so where its exchange settles. */
+type OfficialCurrencyHandoff =
+  | { readonly kind: "captureCard"; readonly actorId: string }
+  | { readonly kind: "saveMe" }
+  | { readonly kind: "eggRepeat" };
+
+
+
+
+
+
+
+
+
+
+export class OfficialGameV28Reducer implements GameCommandReducer<OfficialGameStateV28, OfficialGameProjectionBodyV28> {
+  constructor(
+    private readonly data: GameData,
+    private readonly v27: OfficialGameV27Reducer,
+    private readonly v27Pack: LogicPackDescriptorV1,
+  ) {
+    if (v27Pack.simulationVersion !== OFFICIAL_GAME_V27_SIMULATION_VERSION) {
+      throw new Error("OfficialGameV28Reducer requires the bound official-game-v27 delegate pack");
+    }
+  }
+
+  projectPersistedState(state: OfficialGameStateV28): OfficialGameProjectionBodyV28 {
+    return projectOfficialGameStateV28(this.v27.projectPersistedState(state));
+  }
+
+  validatePersistedRecord(record: AuthoritativeRecordValidationInput<OfficialGameStateV28, OfficialGameProjectionBodyV28>): void {
+    try {
+      if (record.projection.simulationVersion !== OFFICIAL_GAME_V28_SIMULATION_VERSION ||
+          canonicalJsonValue(this.projectPersistedState(record.state)) !== canonicalJsonValue(projectionBody(record.projection))) {
+        throw new Error("official v28 persisted projection disagrees with its restored state or version");
+      }
+      parseOfficialGameProjectionV28(projectionBody(record.projection));
+    } catch (error) {
+      if (error instanceof GameServiceError) throw error;
+      throw new GameServiceError("STATE_CORRUPT", error instanceof Error ? error.message : "invalid official v28 record");
+    }
+  }
+
+  apply(
+    context: CommandReducerContext<OfficialGameStateV28>,
+    command: GameCommandV1,
+  ): CommandReducerResult<OfficialGameStateV28, OfficialGameProjectionBodyV28> {
+    if (context.pack.simulationVersion !== OFFICIAL_GAME_V28_SIMULATION_VERSION || context.pack.logicPackId !== this.v27Pack.logicPackId) {
+      throw new GameServiceError("PACK_UNAVAILABLE", "official v28 requires its bound v27 rules identity");
+    }
+    if (
+      context.state !== undefined &&
+      command.type === "store.purchase" &&
+      isCurrencyHandoffExchange(command) &&
+      (context.pack.capabilities.commandTypes as readonly string[]).includes(command.type)
+    ) {
+      const handoff = this.currencyHandoff(context.state, command);
+      if (handoff !== undefined) return this.settleCurrencyHandoffExchange(context.state, command, handoff);
+    }
+    const result = this.v27.apply({ ...context, pack: this.v27Pack }, command);
+    return { ...result, projection: projectOfficialGameStateV28(result.projection) };
+  }
+
+  /** Undefined means "not a handoff": the ordinary town Store path (or its refusal) applies. */
+  private currencyHandoff(
+    state: OfficialGameStateV28,
+    command: Extract<GameCommandV1, { type: "store.purchase" }>,
+  ): OfficialCurrencyHandoff | undefined {
+    if (state.pendingEgg !== undefined || state.pendingDefeat !== undefined) {
+      // Exactly the decisions whose Cannot Afford popup mounts the Store: a repeat-eligible Egg
+      // and a Save Me offer. Every other pending phase stays exclusive.
+      assertOfficialGameV12CommandAdmitted(state, command, { currencyHandoffExchanges: true });
+      return state.pendingEgg !== undefined ? { kind: "eggRepeat" } : { kind: "saveMe" };
+    }
+    if (state.location.kind !== "battle" || state.battle === undefined) return undefined;
+    const decision = this.projectPersistedState(state).decision;
+    if (decision.type !== "battle.playerTurn" || decision.captureTargets.length === 0) {
+      throw new GameServiceError(
+        "ACTION_NOT_ALLOWED",
+        "a battle Store handoff opens only from an available capture-card choice",
+      );
+    }
+    return { kind: "captureCard", actorId: decision.actorId };
+  }
+
+  private settleCurrencyHandoffExchange(
+    state: OfficialGameStateV28,
+    command: Extract<GameCommandV1, { type: "store.purchase" }>,
+    handoff: OfficialCurrencyHandoff,
+  ): CommandReducerResult<OfficialGameStateV28, OfficialGameProjectionBodyV28> {
+    const stock = sourceStoreStock(command.stockId);
+    if (stock.kind !== "silverExchange") {
+      throw new GameServiceError("STATE_CORRUPT", `Currency handoff stock ${stock.id} is not a Silver exchange`);
+    }
+    const party = WorldTripParty.fromStateSnapshot(this.data, state.party);
+    const profile = PlayerProfile.fromStateSnapshot(
+      state.profile,
+      party.monsters().map((monster) => monster.level),
+      party,
+      profileRestoreOptions(this.data, state.profile),
+    );
+    const before = profile.snapshot();
+    const battle = state.battle;
+    if (handoff.kind === "captureCard") {
+      const restored = restoreBattleReplay(this.data, battle!.replay);
+      if (restored.session.silver !== before.silver) {
+        throw new GameServiceError(
+          "STATE_CORRUPT",
+          `battle wallet ${restored.session.silver} != profile wallet ${before.silver}`,
+        );
+      }
+    }
+    let purchased: StorePurchaseResult;
+    try {
+      purchased = purchaseStoreStock(profile, stock, command.quantity);
+    } catch (error) {
+      // Keep the Store's own refusal text ("Store: insufficient gold"): StoreFlow maps it to the
+      // same popup offline shows, exactly as the delegated town Store path does.
+      throw classifyDomainError(error);
+    }
+    const credited = profile.snapshot().silver - before.silver;
+    if (credited !== stock.silverAmount * command.quantity) {
+      throw new GameServiceError("STATE_CORRUPT", "Silver exchange did not credit its authored amount");
+    }
+    const profileState = profile.stateSnapshot();
+    const { silver: _priorSilver, gold: _priorGold, ...priorRest } = state.profile;
+    const { silver: _nextSilver, gold: _nextGold, ...nextRest } = profileState;
+    if (canonicalJsonValue(priorRest) !== canonicalJsonValue(nextRest)) {
+      throw new GameServiceError("STATE_CORRUPT", "a Silver exchange may change only the wallet");
+    }
+    let nextBattle = battle;
+    if (handoff.kind === "captureCard") {
+      const advanced = advanceBattleReplay(
+        this.data,
+        battle!.replay,
+        { type: "externalSilverCredit", actorId: handoff.actorId, amount: credited },
+        () => { throw new GameServiceError("STATE_CORRUPT", "a wallet credit cannot draw battle randomness"); },
+      );
+      if (
+        advanced.restored.step.type !== "awaitingPlayer" ||
+        advanced.restored.step.actorId !== handoff.actorId ||
+        advanced.committedDraws.length !== 0 ||
+        advanced.restored.session.silver !== profileState.silver
+      ) {
+        throw new GameServiceError("STATE_CORRUPT", "battle wallet credit changed more than the wallet");
+      }
+      nextBattle = { ...battle!, replay: advanced.snapshot };
+    }
+    const nextState: OfficialGameStateV28 = {
+      ...state,
+      profile: profileState,
+      ...(nextBattle === undefined ? {} : { battle: nextBattle }),
+    };
+    return {
+      state: nextState,
+      projection: this.projectPersistedState(nextState),
+      events: [{
+        type: "store.purchased",
+        stockId: purchased.stockId,
+        quantity: purchased.quantity,
+        currency: purchased.currency,
+        spent: purchased.spent,
+        balance: purchased.balance,
+        randomDraws: [],
+        receivedItems: [],
+      }],
+    };
+  }
+}
+
 function replaceOfficialV12State(
   prior: OfficialGameStateV12,
   pendingEgg: OfficialEggContinuation | undefined,
@@ -11899,7 +12156,8 @@ function projectionBody<
     | OfficialGameProjectionV24
     | OfficialGameProjectionV25
     | OfficialGameProjectionV26
-    | OfficialGameProjectionV27,
+    | OfficialGameProjectionV27
+    | OfficialGameProjectionV28,
 >(
   projection: P,
 ): Omit<P, "slotId" | "revision" | "updatedAt" | "logicPackId" | "simulationVersion" | "trustTier"> {

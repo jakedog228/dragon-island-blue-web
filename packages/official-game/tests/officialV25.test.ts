@@ -26,12 +26,20 @@ import {
   ReducerFaultError,
 } from "@dib/game-service";
 import {
+  CURRENCY_HANDOFF_STOCK_IDS,
   GAME_PROTOCOL_VERSION,
   OFFICIAL_GAME_V25_SIMULATION_VERSION,
   type GameCommandEnvelopeV1,
   type LogicPackDescriptorV1,
 } from "@dib/game-protocol";
-import { PlayerProfile, minimumHeroTotalForLevel, sourceNewGameProfileDefaults } from "@dib/player-domain";
+import {
+  PlayerProfile,
+  SOURCE_STORE_SILVER_EXCHANGES,
+  minimumHeroTotalForLevel,
+  purchaseStoreStock,
+  sourceNewGameProfileDefaults,
+  sourceStoreStock,
+} from "@dib/player-domain";
 import {
   OfficialGameReducer,
   OfficialGameV12Reducer,
@@ -48,8 +56,11 @@ import {
   OfficialGameV25Reducer,
   OfficialGameV26Reducer,
   OfficialGameV27Reducer,
+  OfficialGameV28Reducer,
   createOfficialGameV27LogicPackDescriptor,
+  createOfficialGameV28LogicPackDescriptor,
   migrateOfficialGameV26ToV27,
+  migrateOfficialGameV27ToV28,
   createOfficialGameV26LogicPackDescriptor,
   migrateOfficialGameV25ToV26,
   createOfficialGameV12LogicPackDescriptor,
@@ -127,12 +138,15 @@ const pack26 = createOfficialGameV26LogicPackDescriptor(logicPackId, v12Support)
 const v26 = new OfficialGameV26Reducer(data, v25, pack25);
 const pack27 = createOfficialGameV27LogicPackDescriptor(logicPackId, v12Support);
 const v27 = new OfficialGameV27Reducer(v26, pack26);
+const pack28 = createOfficialGameV28LogicPackDescriptor(logicPackId, v12Support);
+const v28 = new OfficialGameV28Reducer(data, v27, pack27);
 
-type Versioned = { readonly reducer: OfficialGameV24Reducer | OfficialGameV25Reducer | OfficialGameV26Reducer | OfficialGameV27Reducer; readonly pack: LogicPackDescriptorV1 };
+type Versioned = { readonly reducer: OfficialGameV24Reducer | OfficialGameV25Reducer | OfficialGameV26Reducer | OfficialGameV27Reducer | OfficialGameV28Reducer; readonly pack: LogicPackDescriptorV1 };
 const V24: Versioned = { reducer: v24, pack: pack24 };
 const V25: Versioned = { reducer: v25, pack: pack25 };
 const V26: Versioned = { reducer: v26, pack: pack26 };
 const V27: Versioned = { reducer: v27, pack: pack27 };
+const V28: Versioned = { reducer: v28, pack: pack28 };
 
 function apply(version: Versioned, state: OfficialGameStateV24, command: GameCommandEnvelopeV1["command"], now = "2026-10-06T00:00:00.000Z") {
   return version.reducer.apply({
@@ -636,7 +650,7 @@ describe("official-game-v27 Job construction", () => {
     expect(apply(V27, town, { type: "arena.startLicenseChallenge" }).state.battle!.replay.options.sourceJobLevels).toBe(true);
     const party = new WorldTripParty(data, [{ ...member("m1", "BlueBabyDragon", 1), currentHp: 1 }], 6);
     const profile = new PlayerProfile({ ...sourceNewGameProfileDefaults("BlueBabyDragon"),
-      heroLevel: 6, heroTotalHighestLevels: minimumHeroTotalForLevel(6), monsterPartyLevels: [1],
+      heroLevel: 6, heroTotalHighestLevels: minimumHeroTotalForLevel(6), monsterPartyLevels: [100],
       gold: 100, tutorialFlags: ["SaveMe"],
     }, party);
     const ready = { ...town, party: party.stateSnapshot(), profile: profile.stateSnapshot() };
@@ -733,5 +747,268 @@ describe("official v27 over-cap capture settlement", () => {
     const restored = migrateOfficialGameV26ToV27({ data, quests, state: persisted, context: { dungeonResources: source } });
     const captured = WorldTripParty.fromStateSnapshot(data, restored.party).monsters().filter(m => m.shortType === "Centurion");
     expect(captured).toHaveLength(1);expect(captured[0]!.level).toBe(150);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// official-game-v28: the Cannot Afford Store handoff behaves exactly as offline.
+// Playtest (Cave of Earlsome floor 5): 242 silver / 117 gold, Light Crawler, the 41% CardSilver
+// costs 250 silver. Offline: Cannot Afford -> Store Currency -> exchange 10 gold for 500 silver ->
+// close -> buy the card. Official refused every purchase in that Store.
+// ---------------------------------------------------------------------------------------------
+
+const PLAYTEST_PARTY = [
+  { id: "m1", type: "GoldDragon" }, { id: "m2", type: "SnakeGod" }, { id: "m3", type: "SnowPanther" },
+] as const;
+
+function crawlerCaptureState(options: {
+  readonly silver?: number; readonly gold?: number; readonly blockCapture?: boolean;
+} = {}): OfficialGameStateV24 {
+  const state = worldBattleWithRewards([]);
+  if (state.battle!.encounter.kind !== "world") throw new Error("expected world fixture");
+  const encounter = { ...state.battle!.encounter, generated: { ...state.battle!.encounter.generated,
+    monsters: [{ type: "LightCrawler", level: 45 }],
+  } };
+  const party = new WorldTripParty(data, PLAYTEST_PARTY.map(({ id, type }) => member(id, type, 50)), 6);
+  const profile = new PlayerProfile({ ...sourceNewGameProfileDefaults("GoldDragon"),
+    heroLevel: 30, heroTotalHighestLevels: minimumHeroTotalForLevel(30), monsterPartyLevels: [50, 50, 50],
+    captureCards: { 1: 0, 2: 0, 3: 0 }, silver: options.silver ?? 242, gold: options.gold ?? 117,
+  }, party);
+  const pending: BattleReplaySnapshotV1 = { schemaVersion: 1, randomDraws: [], commands: [],
+    teams: [PLAYTEST_PARTY.map(({ id, type }) => ({ shortType: type, level: 50, sourceInstanceId: id })),
+      [{ shortType: "LightCrawler", level: 45 }]],
+    options: { fightingGroupSize: 3, silver: profile.snapshot().silver, sourceJobLevels: true,
+      ...(options.blockCapture === true ? { blockCapture: true } : {}) },
+  };
+  const opening = restoreBattleReplay(data, pending, { randomSource: () => 0 });
+  expect(opening.step.type).toBe("awaitingPlayer");
+  return { ...state, party: party.stateSnapshot(), profile: profile.stateSnapshot(),
+    battle: { ...state.battle!, encounter, replay: { ...pending, randomDraws: opening.randomDraws! } } };
+}
+
+interface PlayerTurnView {
+  readonly type: string; readonly battleId: string; readonly actorId: string; readonly decisionId: string;
+  readonly captureTargets: readonly { readonly targetId: string; readonly availableCardLevels: readonly number[] }[];
+}
+
+function playerTurn(projection: { readonly decision: unknown }): PlayerTurnView {
+  const decision = projection.decision as PlayerTurnView;
+  if (decision.type !== "battle.playerTurn") throw new Error(`expected a player turn, got ${decision.type}`);
+  return decision;
+}
+
+const exchange = (stockId = "silver-500", quantity = 1) =>
+  ({ type: "store.purchase", stockId, quantity }) as const;
+
+describe("official v28 Cannot Afford Store handoff parity", () => {
+  it("pins the protocol's handoff stock to the source Store's Currency Silver exchanges", () => {
+    expect([...CURRENCY_HANDOFF_STOCK_IDS].sort())
+      .toEqual(SOURCE_STORE_SILVER_EXCHANGES.map(({ id }) => id).sort());
+    for (const id of CURRENCY_HANDOFF_STOCK_IDS) expect(sourceStoreStock(id).kind).toBe("silverExchange");
+  });
+
+  it("replays the playtest: refusal, exchange credited to the open battle, then the same card captures", () => {
+    randomSource = () => 0;
+    const start = crawlerCaptureState();
+    const turn0 = playerTurn(V28.reducer.projectPersistedState(start));
+    const target = turn0.captureTargets[0]!;
+    expect(target.availableCardLevels).toContain(2);
+    const capture = { type: "battle.attemptCapture", battleId: turn0.battleId, actorId: turn0.actorId,
+      targetId: target.targetId, cardLevel: 2 } as const;
+
+    // 1. The 250-silver card is a typed, pre-mutation refusal (the client shows Cannot Afford).
+    expect(() => apply(V28, start, capture)).toThrow(expect.objectContaining({ code: "INSUFFICIENT_FUNDS" }));
+
+    // 2. The Store handoff's exchange settles the shared wallet AND the open battle's copy.
+    const exchanged = apply(V28, start, exchange());
+    expect(exchanged.state.profile.silver).toBe(742);
+    expect(exchanged.state.profile.gold).toBe(107);
+    expect(exchanged.events).toEqual([expect.objectContaining({ type: "store.purchased", stockId: "silver-500",
+      quantity: 1, currency: "gold", spent: 10, balance: 107, randomDraws: [], receivedItems: [] })]);
+    expect(exchanged.state.battle!.replay.commands.at(-1))
+      .toEqual({ type: "externalSilverCredit", actorId: turn0.actorId, amount: 500 });
+    expect(exchanged.state.battle!.replay.randomDraws).toEqual(start.battle!.replay.randomDraws);
+    expect(restoreBattleReplay(data, exchanged.state.battle!.replay).session.silver).toBe(742);
+    const turn1 = playerTurn(exchanged.projection);
+    expect(turn1.actorId).toBe(turn0.actorId);
+    expect(turn1.decisionId).not.toBe(turn0.decisionId);
+    expect(turn1.captureTargets).toEqual(turn0.captureTargets);
+    expect(exchanged.projection.player.silver).toBe(742);
+    expect(exchanged.projection.battle!.commands.at(-1)).toEqual(exchanged.state.battle!.replay.commands.at(-1));
+    expect(exchanged.projection).toEqual(V28.reducer.projectPersistedState(exchanged.state));
+
+    // 3. The same card now buys and captures; the battle wallet check passes.
+    const captured = apply(V28, exchanged.state, capture);
+    expect(captured.events).toContainEqual(expect.objectContaining({ type: "player.monsterAdded", monsterTypeId: "LightCrawler" }));
+    expect(captured.state.location.kind).not.toBe("battle");
+    expect(captured.state.profile.silver).toBe(492);
+    expect(captured.state.profile.gold).toBe(107);
+  });
+
+  it("matches the offline wallet and capture outcome step for step", () => {
+    randomSource = () => 0;
+    const start = crawlerCaptureState();
+    const turn0 = playerTurn(V28.reducer.projectPersistedState(start));
+    const targetId = turn0.captureTargets[0]!.targetId;
+    // Official.
+    const online = apply(V28, apply(V28, start, exchange()).state, {
+      type: "battle.attemptCapture", battleId: turn0.battleId, actorId: turn0.actorId, targetId, cardLevel: 2 });
+    // Offline, with the same primitives BattleNode/StoreFlow run locally.
+    const party = WorldTripParty.fromStateSnapshot(data, start.party);
+    const offline = PlayerProfile.fromStateSnapshot(start.profile, party.monsters().map(({ level }) => level), party);
+    const session = restoreBattleReplay(data, start.battle!.replay, { randomSource: () => 0 }).session;
+    expect(offline.spendCaptureCard(2)).toMatchObject({ ok: false });
+    const silverBeforeStore = offline.snapshot().silver;
+    purchaseStoreStock(offline, sourceStoreStock("silver-500"), 1);
+    session.applyExternalSilverCredit(offline.snapshot().silver - silverBeforeStore);
+    expect(session.silver).toBe(offline.snapshot().silver);
+    const spent = offline.spendCaptureCard(2);
+    expect(spent).toMatchObject({ ok: true, source: "purchased", cost: { currency: "silver", amount: 250 } });
+    session.applyExternalSilverDebit(250);
+    const events = session.submitCaptureAction(targetId, 2, offline.capturePartyLevel());
+    expect(events.find((event) => event.type === "captureResolved")).toMatchObject({ success: true });
+    expect(online.events).toContainEqual(expect.objectContaining({ type: "battle.captureResolved", success: true }));
+    expect({ silver: online.state.profile.silver, gold: online.state.profile.gold })
+      .toEqual({ silver: offline.snapshot().silver, gold: offline.snapshot().gold });
+  });
+
+  it("credits a multi-unit exchange and keeps the Store's own refusal text", () => {
+    const twice = apply(V28, crawlerCaptureState(), exchange("silver-500", 2));
+    expect(twice.state.profile).toMatchObject({ silver: 1242, gold: 97 });
+    expect(twice.state.battle!.replay.commands.at(-1)).toMatchObject({ type: "externalSilverCredit", amount: 1000 });
+    const poor = crawlerCaptureState({ gold: 5 });
+    expect(() => apply(V28, poor, exchange())).toThrow(expect.objectContaining({
+      code: "INSUFFICIENT_FUNDS", message: expect.stringMatching(/insufficient gold/) }));
+  });
+
+  it("admits only the exchange, and only where a handoff can open", () => {
+    const start = crawlerCaptureState();
+    // Any other stock in battle takes the unchanged town-Store path and is refused.
+    expect(() => apply(V28, start, exchange("card-1"))).toThrow(/town Store building/);
+    expect(() => apply(V28, start, exchange("iap-gold-1"))).toThrow();
+    // No capture choice: no capture Cannot Afford popup, so no Store handoff.
+    expect(() => apply(V28, crawlerCaptureState({ blockCapture: true }), exchange()))
+      .toThrow(expect.objectContaining({ code: "ACTION_NOT_ALLOWED" }));
+    // Out of battle and away from a Store building, the ordinary refusal stands.
+    const field = strongState({ kind: "world", worldId: "World_1-1", poiId: "1-1_Field_2" });
+    expect(() => apply(V28, field, exchange())).toThrow(/town Store building/);
+    // Historical v27 is immutable: the same exchange stays refused.
+    expect(() => apply(V27, start, exchange())).toThrow(/town Store building/);
+  });
+
+  it("lets Save Me's Store handoff exchange while the defeat decision stays pending", () => {
+    randomSource = () => 0;
+    const build = (tutorialSeen: boolean) => {
+      const state = worldBattleWithRewards([]);
+      if (state.battle!.encounter.kind !== "world") throw new Error("expected world fixture");
+      const encounter = { ...state.battle!.encounter, generated: { ...state.battle!.encounter.generated,
+        monsters: [{ type: "Centurion", level: 60 }] } };
+      const party = new WorldTripParty(data, [member("m1", "FireCub", 100)], 6);
+      const profile = new PlayerProfile({ ...sourceNewGameProfileDefaults("FireCub"),
+        heroLevel: 30, heroTotalHighestLevels: minimumHeroTotalForLevel(30), monsterPartyLevels: [100],
+        silver: 20, gold: 50 }, party);
+      if (tutorialSeen) profile.claimTutorialFlag("SaveMe");
+      const pending: BattleReplaySnapshotV1 = { schemaVersion: 1, randomDraws: [], commands: [],
+        teams: [[{ shortType: "FireCub", level: 100, sourceInstanceId: "m1" }], [{ shortType: "Centurion", level: 60 }]],
+        options: { silver: 20, sourceJobLevels: true } };
+      const opening = restoreBattleReplay(data, pending, { randomSource: () => 0 });
+      let current: { state: OfficialGameStateV24; projection: { readonly decision: unknown } } = {
+        state: { ...state, party: party.stateSnapshot(), profile: profile.stateSnapshot(),
+          battle: { ...state.battle!, encounter, replay: { ...pending, randomDraws: opening.randomDraws! } } },
+        projection: { decision: undefined },
+      };
+      current.projection = V28.reducer.projectPersistedState(current.state);
+      for (let guard = 0; guard < 50 && (current.projection.decision as { type: string }).type === "battle.playerTurn"; guard += 1) {
+        const turn = playerTurn(current.projection);
+        current = apply(V28, current.state, { type: "battle.delay", battleId: turn.battleId, actorId: turn.actorId });
+      }
+      return current;
+    };
+    const offered = build(true);
+    expect(offered.projection.decision).toMatchObject({ type: "battle.defeatRecovery", canSaveMe: true });
+    const before = offered.state as { pendingDefeat?: unknown; battle?: unknown };
+    const bought = apply(V28, offered.state, exchange());
+    expect(bought.state.profile).toMatchObject({ silver: 520, gold: 40 });
+    expect((bought.state as typeof before).pendingDefeat).toEqual(before.pendingDefeat);
+    expect((bought.state as typeof before).battle).toEqual(before.battle);
+    expect(bought.projection.decision).toEqual(offered.projection.decision);
+    // Exchanges give silver, never Save Me's gold: Save Me still refuses; Return still works.
+    const decision = bought.projection.decision as { battleId: string };
+    expect(() => apply(V28, bought.state, { type: "battle.resolveDefeat", battleId: decision.battleId, recovery: "saveMe" }))
+      .toThrow(expect.objectContaining({ code: "INSUFFICIENT_FUNDS" }));
+    expect(apply(V28, bought.state, { type: "battle.resolveDefeat", battleId: decision.battleId, recovery: "return" })
+      .state.location.kind).not.toBe("battle");
+    // Without a Save Me offer there is no Store handoff and the decision stays exclusive.
+    const noOffer = build(false);
+    expect(noOffer.projection.decision).toMatchObject({ type: "battle.defeatRecovery", canSaveMe: false });
+    expect(() => apply(V28, noOffer.state, exchange())).toThrow(expect.objectContaining({ code: "ACTION_NOT_ALLOWED" }));
+  });
+
+  it("lets the Egg repeat handoff exchange without advancing the continuation", () => {
+    const town = strongState({ kind: "town", worldId: "World_1-1", townId: "First_City" });
+    // A source-defined Egg provider (the shipped gold-50 prize the Egg settlement tests use).
+    const prize = { kind: "gold", amount: 50 } as const;
+    const egg = (phase: "awaiting-repeat-or-finish" | "awaiting-spin", remainingRepeats: 0 | 1) => ({
+      ...town,
+      profile: { ...town.profile, gold: 50, silver: 0 },
+      nextContinuationSequence: 2,
+      pendingEgg: phase === "awaiting-spin"
+        ? { schemaVersion: 1, continuationId: "continuation-1", decisionId: "decision-1", kind: "gold",
+            origin: "quest", remainingRepeats, phase }
+        : { schemaVersion: 1, continuationId: "continuation-1", decisionId: "decision-1", kind: "gold",
+            origin: "quest", remainingRepeats, phase, settledPrize: prize, resolution: { kind: "keep" } },
+    }) as unknown as OfficialGameStateV24;
+    const repeatable = egg("awaiting-repeat-or-finish", 1);
+    const bought = apply(V28, repeatable, exchange());
+    expect(bought.state.profile).toMatchObject({ silver: 500, gold: 40 });
+    expect((bought.state as { pendingEgg?: unknown }).pendingEgg)
+      .toEqual((repeatable as { pendingEgg?: unknown }).pendingEgg);
+    expect(bought.projection.decision).toEqual(V28.reducer.projectPersistedState(repeatable).decision);
+    // The repeat itself still needs its gold; the refusal is unchanged.
+    expect(() => apply(V28, bought.state, { type: "egg.repeat" })).toThrow(expect.objectContaining({ code: "INSUFFICIENT_FUNDS" }));
+    // No repeat left / not yet spun: no Cannot Afford handoff, so the phase stays exclusive.
+    expect(() => apply(V28, egg("awaiting-repeat-or-finish", 0), exchange())).toThrow(expect.objectContaining({ code: "ACTION_NOT_ALLOWED" }));
+    expect(() => apply(V28, egg("awaiting-spin", 1), exchange())).toThrow(expect.objectContaining({ code: "ACTION_NOT_ALLOWED" }));
+    // Other Store stock is never admitted during the continuation.
+    expect(() => apply(V28, repeatable, exchange("card-1"))).toThrow(expect.objectContaining({ code: "ACTION_NOT_ALLOWED" }));
+  });
+
+  it("settles once across duplicate delivery and service recreation, then captures", async () => {
+    randomSource = () => 0;
+    const state = migrateOfficialGameV27ToV28({ data, quests, state: crawlerCaptureState(), context: { dungeonResources: source } });
+    const store = new InMemoryAuthoritativeSlotStore<OfficialGameStateV24, ReturnType<OfficialGameV28Reducer["projectPersistedState"]>>();
+    const updatedAt = "2026-11-12T00:00:00.000Z";
+    await store.transact("p", "slot-1", async () => ({ record: {
+      playerId: "p", slotId: "slot-1", logicPackId, simulationVersion: pack28.simulationVersion,
+      revision: 1, eventCursor: 0, updatedAt, state, receipts: new Map(),
+      projection: { slotId: "slot-1", revision: 1, updatedAt, logicPackId,
+        simulationVersion: pack28.simulationVersion, trustTier: "official", ...v28.projectPersistedState(state) } as never,
+    }, value: undefined }));
+    const service = () => new AuthoritativeGameService({ pack: pack28, reducer: v28, store,
+      validateRecord: record => v28.validatePersistedRecord(record) });
+    const first = service(), before = await first.bootstrap("p", "slot-1");
+    const turn = playerTurn(before);
+    const request: GameCommandEnvelopeV1 = { protocolVersion: GAME_PROTOCOL_VERSION,
+      commandId: "handoff_exchange_0001", expectedRevision: 1, expectedDecisionId: turn.decisionId, command: exchange() };
+    const results = await Promise.all([first.execute("p", "slot-1", request), first.execute("p", "slot-1", request)]);
+    expect(results.map(r => r.idempotentReplay).sort()).toEqual([false, true]);
+    const committed = results.find(r => !r.idempotentReplay)!;
+    expect(committed.projection.player.silver).toBe(742);
+    expect(await service().execute("p", "slot-1", request)).toEqual({ ...committed, idempotentReplay: true });
+    expect(await service().bootstrap("p", "slot-1")).toEqual(committed.projection);
+    const after = playerTurn(committed.projection);
+    const captured = await service().execute("p", "slot-1", { protocolVersion: GAME_PROTOCOL_VERSION,
+      commandId: "handoff_capture_0001", expectedRevision: committed.projection.revision,
+      expectedDecisionId: after.decisionId, command: { type: "battle.attemptCapture", battleId: after.battleId,
+        actorId: after.actorId, targetId: after.captureTargets[0]!.targetId, cardLevel: 2 } });
+    expect(captured.projection.player.silver).toBe(492);
+    expect(captured.events).toContainEqual(expect.objectContaining({ type: "player.monsterAdded", monsterTypeId: "LightCrawler" }));
+  });
+
+  it("migrates v27 slots, including an open battle, without rewriting them", () => {
+    const state = migrateOfficialGameV26ToV27({ data, quests, state: crawlerCaptureState(), context: { dungeonResources: source } });
+    const migrated = migrateOfficialGameV27ToV28({ data, quests, state, context: { dungeonResources: source } });
+    expect(migrated).toEqual(state);
+    expect(migrated).not.toBe(state);
   });
 });

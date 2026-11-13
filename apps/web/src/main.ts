@@ -2,13 +2,13 @@ import { runBootAttempt } from "./startup/runBootAttempt.js";
 import { officialReconnectEnemyTeam } from "./authority/battleAppearance.js";
 import { earnedDungeonBattleDialogs } from "./dungeon/earnedDungeonBattleDialogs.js";
 import { createAuthorityRecoveryPrompt } from "./authority/recoveryPrompt.js";
-import { CommandContinuationRequiredError, isCommandReconciliation, type CommandCoordinatorHooks } from "./authority/commandCoordinator.js";
+import { isCommandReconciliation, rejectionRequiresSceneRecovery, type CommandCoordinatorHooks } from "./authority/commandCoordinator.js";
 // Keep Pixi's deterministic renderer implementations installed before any renderer construction.
 // Full-trust Offline mods now deliberately allow same-realm evaluation; this import still avoids
 // swapping Pixi implementations depending on whether a profile happens to be selected.
 import "pixi.js/unsafe-eval";
 import { Graphics, type Container } from "pixi.js";
-import { OFFICIAL_GAME_V25_SIMULATION_VERSION, OFFICIAL_GAME_V26_SIMULATION_VERSION, OFFICIAL_GAME_V27_SIMULATION_VERSION, type PresentationEventV1, type GameCommandV1 } from "@dib/game-protocol";
+import { OFFICIAL_GAME_V25_SIMULATION_VERSION, OFFICIAL_GAME_V26_SIMULATION_VERSION, OFFICIAL_GAME_V27_SIMULATION_VERSION, OFFICIAL_GAME_V28_SIMULATION_VERSION, type PresentationEventV1, type GameCommandV1 } from "@dib/game-protocol";
 import {
   FixedStage,
   bitmapFontFile,
@@ -216,7 +216,8 @@ import {
 } from "./player/tournamentRetreat.js";
 import { arenaExitDisposition } from "./player/arenaExit.js";
 import type { ScenarioRuntime } from "./debug/scenarioMode.js";
-import { RemoteGameAuthorityError, type InstalledSlotProjection } from "./authority/gameAuthorityClient.js";
+import type { InstalledSlotProjection } from "./authority/gameAuthorityClient.js";
+import { committedStorePurchase, mirrorCommittedStorePurchase } from "./player/officialStorePurchase.js";
 import { fatalErrorMessage } from "./startup/fatalErrorMessage.js";
 import { installAppViewportSizing, installGameViewport } from "./platform/gameViewport.js";
 import {
@@ -1292,7 +1293,6 @@ async function boot(options: BootOptions = {}): Promise<void> {
     runtime: PlayerRuntimeState,
     presentation: () => { readonly parent: Container; readonly owner: object },
     checkpointAfter: () => void,
-    purchaseUnavailableMessage?: string,
   ): Promise<{ readonly closed: Promise<void> }> => {
     if (defeatStoreOpening || activeDefeatStore !== undefined) {
       throw new Error("gold Store handoff already has an active StoreFlow");
@@ -1322,10 +1322,21 @@ async function boot(options: BootOptions = {}): Promise<void> {
         },
         // These source continuations call Store's direct category-3 path, not FirstShop.
         onFirstShop: () => undefined,
-        ...(purchaseUnavailableMessage === undefined ? {} : { purchaseUnavailableMessage }),
-        purchase: (stock, quantity) => {
-          if (purchaseUnavailableMessage !== undefined) {
-            throw new Error("authority-pinned gold Store attempted a purchase");
+        // Category 3 offers only the IAP Gold tiers (refused identically in both modes by
+        // StoreFlow) and the Silver exchanges. Official v28 settles an exchange through the same
+        // authority command the town Store uses; the server admits it exactly where this handoff
+        // can open and credits an open battle's shared wallet. The renderer profile mirrors it.
+        purchase: async (stock, quantity) => {
+          if (officialSlot !== undefined) {
+            const result = await submitOfficialCommand({
+              type: "store.purchase",
+              stockId: stock.id,
+              quantity,
+            });
+            const purchase = committedStorePurchase(stock, result);
+            mirrorCommittedStorePurchase(runtime.profile, stock, purchase);
+            checkpointAfter();
+            return purchase;
           }
           const result = purchaseStoreStock(runtime.profile, stock, quantity);
           checkpointAfter();
@@ -1391,7 +1402,6 @@ async function boot(options: BootOptions = {}): Promise<void> {
         runtime,
         () => ({ parent: battle().notificationParent, owner: battle() }),
         () => undefined,
-        "Purchases are unavailable while a battle recovery decision is pending.",
       ),
     });
   };
@@ -1469,9 +1479,9 @@ async function boot(options: BootOptions = {}): Promise<void> {
     } catch (error) {
       // Battle/Egg coroutines cannot resume after rejection. Hold their presentation until the
       // player acknowledges it, then rebuild from the committed projection with no local replay.
-      if (error instanceof CommandContinuationRequiredError ||
-          (error instanceof RemoteGameAuthorityError && !error.retryable &&
-          (command.type.startsWith("battle.") || command.type.startsWith("egg.")))) {
+      // Owner-handled typed refusals (an unaffordable capture card or Save Me) pass through to
+      // their source Cannot Afford flow instead.
+      if (rejectionRequiresSceneRecovery(command, error)) {
         await rejectedScenePrompt(error);
         return await officialSlot.coordinator.recoverScene(error);
       }
@@ -1984,7 +1994,6 @@ async function boot(options: BootOptions = {}): Promise<void> {
         playerRuntime!,
         () => ({ parent: host.parent, owner: host.owner }),
         () => undefined,
-        "Purchases are unavailable while an Official Egg decision is pending.",
       ),
     });
     externalEggHatch = flow;
@@ -2260,9 +2269,6 @@ async function boot(options: BootOptions = {}): Promise<void> {
           battleRuntime,
           () => ({ parent: battle.notificationParent, owner: battle }),
           officialSlot === undefined ? checkpoint : () => undefined,
-          officialSlot === undefined
-            ? undefined
-            : "Purchases are unavailable while an Official battle is active.",
         ),
         ...(projectedBattle === undefined || officialBattleRng === undefined
           ? {}
@@ -2603,9 +2609,6 @@ async function boot(options: BootOptions = {}): Promise<void> {
           arenaRuntime,
           () => ({ parent: battle.notificationParent, owner: battle }),
           officialSlot === undefined ? checkpoint : () => undefined,
-          officialSlot === undefined
-            ? undefined
-            : "Purchases are unavailable while an Official battle is active.",
         ),
         ...(guildQuests !== undefined
           ? {
@@ -2877,9 +2880,6 @@ async function boot(options: BootOptions = {}): Promise<void> {
           battleRuntime,
           () => ({ parent: battle.notificationParent, owner: battle }),
           officialSlot === undefined ? checkpoint : () => undefined,
-          officialSlot === undefined
-            ? undefined
-            : "Purchases are unavailable while an Official battle is active.",
         ),
             ...(projectedBattle === undefined || officialTournamentRng === undefined
               ? localGuildQuestEventOption(false, dispatchGuildQuestEvent)
@@ -3300,9 +3300,6 @@ async function boot(options: BootOptions = {}): Promise<void> {
         runtime,
         () => ({ parent, owner }),
         checkpointAfter,
-        officialSlot === undefined
-          ? undefined
-          : "Purchases are unavailable while an Official Egg decision is pending.",
       ),
       ...(officialSlot === undefined
         ? {}
@@ -3310,7 +3307,8 @@ async function boot(options: BootOptions = {}): Promise<void> {
             authority: {
               sourceStoryRules: officialSlot.coordinator.projection.simulationVersion === OFFICIAL_GAME_V25_SIMULATION_VERSION ||
                 officialSlot.coordinator.projection.simulationVersion === OFFICIAL_GAME_V26_SIMULATION_VERSION ||
-                officialSlot.coordinator.projection.simulationVersion === OFFICIAL_GAME_V27_SIMULATION_VERSION,
+                officialSlot.coordinator.projection.simulationVersion === OFFICIAL_GAME_V27_SIMULATION_VERSION ||
+                officialSlot.coordinator.projection.simulationVersion === OFFICIAL_GAME_V28_SIMULATION_VERSION,
               navigate: async (targetPoiId: string, onIntentAccepted: () => void) => {
                 const result = await submitOfficialCommand(
                   { type: "world.navigate", targetPoiId },
@@ -3885,9 +3883,6 @@ async function boot(options: BootOptions = {}): Promise<void> {
         runtime,
         () => ({ parent, owner }),
         checkpointAfter,
-        officialSlot === undefined
-          ? undefined
-          : "Purchases are unavailable while an Official decision is pending.",
       ),
       onWorldExit: async (change) => {
         if (!content.worldNames.includes(change.targetWorld)) {
@@ -4156,7 +4151,6 @@ async function boot(options: BootOptions = {}): Promise<void> {
           playerRuntime!,
           () => ({ parent: node.notificationParent, owner: node }),
           () => undefined,
-          "Purchases are unavailable while an Official battle is active.",
         ),
         ...(guildQuests === undefined
           ? {}
@@ -4563,6 +4557,7 @@ function officialBattleReplay(
         case "retreat":
           return { ...command };
         case "summonSpirit":
+        case "externalSilverCredit":
           return { ...command };
       }
     }),

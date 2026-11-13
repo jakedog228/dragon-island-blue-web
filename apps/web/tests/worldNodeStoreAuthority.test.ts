@@ -113,7 +113,8 @@ describe("WorldNode Official Store settlement", () => {
         quantity: 1,
         currency: eggStock.currency,
         spent: eggStock.unitPrice,
-        balance: 0,
+        // 300 gold - 298: the committed balance the retained wallet must match.
+        balance: 300 - eggStock.unitPrice,
         randomDraws: [],
         // LootPageProvider presents this transient row before addItem destroys it into a hatch.
         receivedItems: [{ kind: "monsterEgg" as const }],

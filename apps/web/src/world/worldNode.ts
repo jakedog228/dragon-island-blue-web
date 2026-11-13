@@ -154,6 +154,7 @@ import { nextTownEnterChat, selectTownEnterChat } from "./townEnterChat.js";
 import { dispatchTransition } from "./transitionDispatch.js";
 import { projectWorldPoiState } from "./worldPoiProjection.js";
 import type { PlayerRuntimeState } from "../player/playerRuntimeState.js";
+import { committedStorePurchase, mirrorCommittedStorePurchase } from "../player/officialStorePurchase.js";
 import type { InventoryItemId, PlayerStatName } from "@dib/player-domain";
 import {
   purchaseStoreStock,
@@ -2546,29 +2547,14 @@ export class WorldNode {
         stockId: stock.id,
         quantity,
       });
-      const event = result.events.find((candidate) =>
-        candidate.type === "store.purchased" && candidate.stockId === stock.id);
-      if (event === undefined || event.type !== "store.purchased") {
-        throw new Error(`official store purchase ${stock.id} omitted its committed result`);
-      }
-      const receivedItems = Object.freeze(event.receivedItems.map((item) => Object.freeze(
-        item.kind === "gem"
-          ? { ...item, enabledStats: Object.freeze([...item.enabledStats]) }
-          : { ...item },
-      )));
-
-
-
-      const pendingEggKind = this.deps.authority.egg.pendingEgg()?.kind;
-      const purchase = Object.freeze({
-        stockId: event.stockId,
-        quantity: event.quantity,
-        currency: event.currency,
-        spent: event.spent,
-        balance: event.balance,
-        receivedItems,
-        ...(pendingEggKind === undefined ? {} : { pendingEggKind }),
-      });
+      // An Egg purchase commits as a pending continuation rather than a received item, so the
+      // kind comes from the continuation the authority just opened. Re-deriving it from the stock
+      // (as the local path does) would guess at state the server already decided.
+      const purchase = committedStorePurchase(
+        stock,
+        result,
+        this.deps.authority.egg.pendingEgg()?.kind,
+      );
       this.mirrorOfficialStorePurchase(stock, purchase);
       return purchase;
     }
@@ -2583,44 +2569,9 @@ export class WorldNode {
     return purchased;
   }
 
-  /**
-   * Copy a committed Store checkout into the retained renderer aggregate.
-   *
-   * Online the authority owns the debit; nothing here decides anything. The mirror exists because
-   * the Store, the HUD, and — for an Egg — the repeat question all read the local profile, and the
-   * player must see the gold they just spent leave. Every value comes from the committed event
-   * except the stock-shaped side effects the event does not enumerate.
-   */
+  /** Mirror a committed checkout through the shared Official Store mirror, then refresh. */
   private mirrorOfficialStorePurchase(stock: StoreStock, purchase: StorePurchaseResult): void {
-    const profile = this.deps.playerRuntime.profile;
-    const paid = purchase.currency === "silver"
-      ? profile.spendSilver(purchase.spent)
-      : profile.spendGold(purchase.spent);
-    if (!paid) {
-      throw new Error(
-        `retained ${purchase.currency} disagrees with the Store purchase the authority committed`,
-      );
-    }
-    for (const item of purchase.receivedItems) {
-      if (item.kind === "usable") {
-        profile.inventory.addUsable(item.definitionPath, item.instanceName, item.level);
-      } else if (item.kind === "gem") {
-        profile.inventory.addGem({
-          definitionPath: item.definitionPath,
-          level: item.level,
-          quality: item.quality,
-          slot: item.slot,
-          enabledStats: item.enabledStats,
-        });
-      }
-    }
-    // `purchaseStoreStock` applies these per unit and reports no received item for them. Egg
-    // receipt entries above are transient LootPageProvider presentation and require no mirror.
-    for (let index = 0; index < purchase.quantity; index += 1) {
-      if (stock.kind === "recipe") profile.learnCombineRecipe(stock.combineName);
-      else if (stock.kind === "spiritTotem") profile.awardSpiritTotem(stock.shortType);
-      else if (stock.kind === "silverExchange") profile.awardSilver(stock.silverAmount);
-    }
+    mirrorCommittedStorePurchase(this.deps.playerRuntime.profile, stock, purchase);
     this.refreshHeroXp();
     this.deps.onStateChanged();
   }

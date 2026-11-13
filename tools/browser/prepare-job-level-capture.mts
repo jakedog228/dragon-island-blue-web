@@ -40,7 +40,9 @@ import {
   OfficialGameV25Reducer,
   OfficialGameV26Reducer,
   OfficialGameV27Reducer,
+  OfficialGameV28Reducer,
   createOfficialGameV27LogicPackDescriptor,
+  createOfficialGameV28LogicPackDescriptor,
   createOfficialGameV26LogicPackDescriptor,
   createOfficialGameV12LogicPackDescriptor,
   createOfficialGameV12Support,
@@ -121,9 +123,13 @@ const pack26 = createOfficialGameV26LogicPackDescriptor(logicPackId, v12Support)
 const v26 = new OfficialGameV26Reducer(data, v25, pack25);
 const pack27 = createOfficialGameV27LogicPackDescriptor(logicPackId, v12Support);
 const v27 = new OfficialGameV27Reducer(v26, pack26);
+// The browser client installs only the current simulation; publish the fixture in its namespace.
+const pack28 = createOfficialGameV28LogicPackDescriptor(logicPackId, v12Support);
+const v28 = new OfficialGameV28Reducer(data, v27, pack27);
 
-type Versioned = { readonly reducer: OfficialGameV24Reducer | OfficialGameV25Reducer | OfficialGameV26Reducer | OfficialGameV27Reducer; readonly pack: LogicPackDescriptorV1 };
+type Versioned = { readonly reducer: OfficialGameV24Reducer | OfficialGameV25Reducer | OfficialGameV26Reducer | OfficialGameV27Reducer | OfficialGameV28Reducer; readonly pack: LogicPackDescriptorV1 };
 const V24: Versioned = { reducer: v24, pack: pack24 };
+const V28: Versioned = { reducer: v28, pack: pack28 };
 
 function apply(version: Versioned, state: OfficialGameStateV24, command: GameCommandEnvelopeV1["command"]) {
   return version.reducer.apply({
@@ -238,11 +244,107 @@ function overCapCaptureState(sourceJobLevels: boolean): OfficialGameStateV24 {
     battle: { ...state.battle!, encounter, replay: { ...pending, randomDraws: opening.randomDraws! } } };
 }
 
+/**
+ * `DIB_CAPTURE_FIXTURE_KIND=store-handoff`: the Cave of Earlsome playtest wallet. 242 silver and 117
+ * gold leave the 250-silver CardSilver unaffordable, so the capture chooser opens the Cannot Afford
+ * Store handoff; consumed by capture-store-handoff.playwright.mjs.
+ */
+function storeHandoffCaptureState(): OfficialGameStateV24 {
+  const state = worldBattleWithRewards([]);
+  if (state.battle!.encounter.kind !== "world") throw new Error("expected world fixture");
+  const oldGenerated = state.battle!.encounter.generated;
+  const encounter = { ...state.battle!.encounter, generated: { kind: "ordinary" as const,
+    poiName: oldGenerated.poiName, forced: true, tableKey: oldGenerated.tableKey,
+    poiWinsBeforeEncounter: oldGenerated.poiWinsBeforeEncounter, challengeLevel: 45,
+    monsters: [{ type: "LightCrawler", level: 45 }],
+  } };
+  const roster = [["m1", "GoldDragon"], ["m2", "SnakeGod"], ["m3", "SnowPanther"]] as const;
+  const party = new WorldTripParty(data, roster.map(([id, type]) => member(id, type, 50)), 6);
+  const profile = new PlayerProfile({ ...sourceNewGameProfileDefaults("GoldDragon"),
+    heroLevel: 30, heroTotalHighestLevels: minimumHeroTotalForLevel(30), monsterPartyLevels: [50, 50, 50],
+    captureCards: { 1: 0, 2: 0, 3: 0 }, silver: 242, gold: 117,
+    tutorialFlags: ["Tutorial0", "Tutorial1", "Tutorial2", "flashTownExit"],
+  }, party);
+  const pending: BattleReplaySnapshotV1 = { schemaVersion: 1, randomDraws: [], commands: [],
+    teams: [roster.map(([id, type]) => ({ shortType: type, level: 50, sourceInstanceId: id })),
+      [{ shortType: "LightCrawler", level: 45, currentHp: 1 }]],
+    options: { fightingGroupSize: 3, silver: profile.snapshot().silver, sourceJobLevels: true },
+  };
+  const opening = restoreBattleReplay(data, pending, { randomSource: () => 0 });
+  assert.equal(opening.step.type, "awaitingPlayer");
+  assert(opening.session.captureChanceOf("t1m0:LightCrawler", 2, 50) > 0, "CardSilver must be usable");
+  return { ...state, party: party.stateSnapshot(), profile: profile.stateSnapshot(),
+    battle: { ...state.battle!, encounter, replay: { ...pending, randomDraws: opening.randomDraws! } } };
+}
+
+/** The tutorials the matching Offline fixtures pre-claim, so neither mode stacks one over the flow. */
+const HANDOFF_TUTORIALS = ["FirstShop", "FirstCharacterDisplay", "Tutorial0", "Tutorial1", "Tutorial2",
+  "TournamentTutorial", "flashTownExit"];
+
+/**
+ * `DIB_CAPTURE_FIXTURE_KIND=save-me-handoff`: a committed world defeat that offers Save Me to a
+ * wallet of 2,000 silver / 99 gold (Save Me costs 100 gold). Same wallet and tutorial state as
+ * save-me.playwright.mjs's Offline store-reentry fixture; consumed by
+ * store-handoff-decisions.playwright.mjs.
+ */
+function saveMeHandoffState(): OfficialGameStateV24 {
+  randomSource = () => 0;
+  const state = worldBattleWithRewards([]);
+  if (state.battle!.encounter.kind !== "world") throw new Error("expected world fixture");
+  const oldGenerated = state.battle!.encounter.generated;
+  const encounter = { ...state.battle!.encounter, generated: { kind: "ordinary" as const,
+    poiName: oldGenerated.poiName, forced: true, tableKey: oldGenerated.tableKey,
+    poiWinsBeforeEncounter: oldGenerated.poiWinsBeforeEncounter, challengeLevel: 60,
+    monsters: [{ type: "Centurion", level: 60 }],
+  } };
+  const party = new WorldTripParty(data, [member("m1", "FireCub", 100)], 6);
+  const profile = new PlayerProfile({ ...sourceNewGameProfileDefaults("FireCub"),
+    heroLevel: 30, heroTotalHighestLevels: minimumHeroTotalForLevel(30), monsterPartyLevels: [100],
+    silver: 2_000, gold: 99, tutorialFlags: [...HANDOFF_TUTORIALS, "SaveMe"] }, party);
+  const pending: BattleReplaySnapshotV1 = { schemaVersion: 1, randomDraws: [], commands: [],
+    teams: [[{ shortType: "FireCub", level: 100, sourceInstanceId: "m1" }], [{ shortType: "Centurion", level: 60 }]],
+    options: { silver: 2_000, sourceJobLevels: true } };
+  const opening = restoreBattleReplay(data, pending, { randomSource: () => 0 });
+  let current = { ...state, party: party.stateSnapshot(), profile: profile.stateSnapshot(),
+    battle: { ...state.battle!, encounter, replay: { ...pending, randomDraws: opening.randomDraws! } } } as OfficialGameStateV24;
+  for (let guard = 0; guard < 50; guard += 1) {
+    const decision = v28.projectPersistedState(current).decision as { type: string; battleId: string; actorId: string };
+    if (decision.type !== "battle.playerTurn") break;
+    current = apply(V28, current, { type: "battle.delay", battleId: decision.battleId, actorId: decision.actorId }).state;
+  }
+  const decision = v28.projectPersistedState(current).decision as { type: string; canSaveMe?: boolean };
+  assert.equal(decision.type, "battle.defeatRecovery");
+  assert.equal(decision.canSaveMe, true, "the fixture must offer Save Me");
+  assert.deepEqual({ silver: current.profile.silver, gold: current.profile.gold }, { silver: 2_000, gold: 99 });
+  return current;
+}
+
+/**
+ * `DIB_CAPTURE_FIXTURE_KIND=egg-repeat-handoff`: a Gold Egg whose first spin has settled and whose
+ * paid repeat (298 gold) is unaffordable with 2,000 silver / 99 gold. The browser resumes at the
+ * source spin-again question; consumed by store-handoff-decisions.playwright.mjs.
+ */
+function eggRepeatHandoffState(): OfficialGameStateV24 {
+  const town = strongState({ kind: "town", worldId: "World_1-1", townId: "First_City" });
+  // strongState always writes a current (flag-carrying) profile snapshot; the union only admits V1.
+  const flags = (town.profile as { readonly tutorialFlags?: readonly string[] }).tutorialFlags;
+  assert(flags !== undefined, "fixture profile snapshot carries no tutorial flags");
+  return {
+    ...town,
+    profile: { ...town.profile, silver: 2_000, gold: 99,
+      tutorialFlags: [...new Set([...flags, ...HANDOFF_TUTORIALS])] },
+    nextContinuationSequence: 2,
+    pendingEgg: { schemaVersion: 1, continuationId: "continuation-1", decisionId: "decision-1", kind: "gold",
+      origin: "quest", remainingRepeats: 1, phase: "awaiting-repeat-or-finish",
+      settledPrize: { kind: "gold", amount: 50 }, resolution: { kind: "keep" } },
+  } as unknown as OfficialGameStateV24;
+}
+
 // Isolated trusted operator fixture. Never writes to campaign namespaces.
 import { FileAuthoritativeSlotStore } from '../../apps/game-server/src/fileSlotStore.ts';
 import { loginTokenPlayerId } from '../../apps/game-server/src/invites.ts';
-import { OfficialGameProjectionV27Schema, OfficialGameCommandResultV27Schema } from '../../packages/game-protocol/src/index.ts';
-import { parseOfficialGameStateV27 } from '../../packages/official-game/src/index.ts';
+import { OfficialGameProjectionV28Schema, OfficialGameCommandResultV28Schema } from '../../packages/game-protocol/src/index.ts';
+import { parseOfficialGameStateV28 } from '../../packages/official-game/src/index.ts';
 assert(process.env.DIB_CAPTURE_FIXTURE_DIR, "Set DIB_CAPTURE_FIXTURE_DIR to the isolated server directory");
 const directory=resolve(process.env.DIB_CAPTURE_FIXTURE_DIR);
 const outputRoot=resolve(import.meta.dirname, "../../output");
@@ -251,21 +353,31 @@ assert(outputRelative && !outputRelative.startsWith("..") && !isAbsolute(outputR
 const token=readFileSync(process.env.DIB_TEST_AUTH_FILE ?? resolve(directory,'fixture-token.txt'),'utf8').trim();
 const secret=readFileSync(resolve(directory,'authority-secret.txt'),'utf8').trim();
 const playerId=loginTokenPlayerId(secret,token);
-const state=overCapCaptureState(true), projection=v27.projectPersistedState(state);
+const fixtureKind=process.env.DIB_CAPTURE_FIXTURE_KIND ?? 'job-level';
+const fixtures: Record<string, () => OfficialGameStateV24> = {
+ 'job-level': () => overCapCaptureState(true),
+ 'store-handoff': storeHandoffCaptureState,
+ 'save-me-handoff': saveMeHandoffState,
+ 'egg-repeat-handoff': eggRepeatHandoffState,
+};
+assert(fixtureKind in fixtures,`Unknown DIB_CAPTURE_FIXTURE_KIND ${fixtureKind}`);
+const state=fixtures[fixtureKind]!(), projection=v28.projectPersistedState(state);
 const store=new FileAuthoritativeSlotStore({ dataDirectory:resolve(directory,'api-data'),logicPackId,
- simulationVersion:pack27.simulationVersion,worldId:world.name,
- parseState:value=>parseOfficialGameStateV27(data,quests,value,{dungeonResources:source}),
- parseProjection:value=>OfficialGameProjectionV27Schema.parse(value),
- parseCommandResult:value=>OfficialGameCommandResultV27Schema.parse(value),
- validateRecord:record=>v27.validatePersistedRecord(record as never) });
-parseOfficialGameStateV27(data,quests,state,{dungeonResources:source});
+ simulationVersion:pack28.simulationVersion,worldId:world.name,
+ parseState:value=>parseOfficialGameStateV28(data,quests,value,{dungeonResources:source}),
+ parseProjection:value=>OfficialGameProjectionV28Schema.parse(value),
+ parseCommandResult:value=>OfficialGameCommandResultV28Schema.parse(value),
+ validateRecord:record=>v28.validatePersistedRecord(record as never) });
+parseOfficialGameStateV28(data,quests,state,{dungeonResources:source});
 if (!process.argv.includes('--write')) {
  console.log('Fixture validated (dry run). Pass --write to create an empty isolated slot.');
 } else await store.transact(playerId,'slot-1',async current=>{
  if(current)throw new Error('Refusing to replace any existing slot, including an unplayed fixture');
  const updatedAt=new Date().toISOString();
- return {record:{playerId,slotId:'slot-1',logicPackId,simulationVersion:pack27.simulationVersion,
+ return {record:{playerId,slotId:'slot-1',logicPackId,simulationVersion:pack28.simulationVersion,
  revision:1,eventCursor:0,updatedAt,state,receipts:new Map(),projection:{...projection,slotId:'slot-1',revision:1,updatedAt,
- logicPackId,simulationVersion:pack27.simulationVersion,trustTier:'official'}},value:undefined};
+ logicPackId,simulationVersion:pack28.simulationVersion,trustTier:'official'}},value:undefined};
 });
-if(process.argv.includes('--write')) console.log('Isolated v27 fixture created; requested151, constructed150; no campaign credit');
+if(process.argv.includes('--write')) console.log(fixtureKind==='job-level'
+ ?'Isolated v28 fixture created; requested151, constructed150; no campaign credit'
+ :`Isolated v28 ${fixtureKind} fixture created; no campaign credit`);

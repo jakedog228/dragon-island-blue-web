@@ -55,7 +55,27 @@ export type BattleReplayCommandV1 =
       readonly shortType: string;
       /** Private server-derived saved XP, never accepted from a public battle command. */
       readonly savedXp: number;
+    }
+  | {
+      /** Shared-wallet silver gained outside the battle during the pending player's decision (a
+       * Silver exchange from the capture Cannot Afford Store handoff). A side entry: like the hero
+       * summon, it does not consume the turn. */
+      readonly type: "externalSilverCredit";
+      readonly actorId: string;
+      readonly amount: number;
     };
+
+/** Replay entries that run during a decision without resolving the pending player's turn. */
+type SideReplayCommand = Extract<BattleReplayCommandV1, { type: "summonSpirit" | "externalSilverCredit" }>;
+
+function isSideReplayCommand(command: BattleReplayCommandV1): command is SideReplayCommand {
+  return command.type === "summonSpirit" || command.type === "externalSilverCredit";
+}
+
+function applySideCommand(session: BattleSession, command: SideReplayCommand): void {
+  if (command.type === "summonSpirit") session.summonSpirit(command.shortType, command.savedXp);
+  else session.applyExternalSilverCredit(command.amount);
+}
 
 export interface RestoredBattleReplay {
   readonly session: BattleSession;
@@ -130,9 +150,9 @@ function restoreBattleReplayWithRng(
         `battle replay command ${index} actor ${command.actorId} does not match ${step.actorId}`,
       );
     }
-    if (command.type === "summonSpirit") {
-      session.summonSpirit(command.shortType, command.savedXp);
-      // Hero summon is a side command and does not consume the pending player's turn.
+    if (isSideReplayCommand(command)) {
+      // Hero summon and an external wallet credit do not consume the pending player's turn.
+      applySideCommand(session, command);
       continue;
     }
     applyTurnCommand(session, step.choices, command);
@@ -180,12 +200,12 @@ export function advanceBattleReplay(
       `battle command actor ${command.actorId} does not match ${restored.step.actorId}`,
     );
   }
-  if (command.type === "summonSpirit") {
-    restored.session.summonSpirit(command.shortType, command.savedXp);
+  if (isSideReplayCommand(command)) {
+    applySideCommand(restored.session, command);
   } else {
     applyTurnCommand(restored.session, restored.step.choices, command);
   }
-  const step = command.type === "summonSpirit"
+  const step = isSideReplayCommand(command)
     ? restored.step
     : restored.session.retreated
       ? { type: "retreated" as const }
@@ -243,7 +263,7 @@ function advanceThroughAutomaticTurns(session: BattleSession): PresentationSessi
 function applyTurnCommand(
   session: BattleSession,
   choices: readonly PlayerChoice[],
-  command: Exclude<BattleReplayCommandV1, { type: "summonSpirit" }>,
+  command: Exclude<BattleReplayCommandV1, SideReplayCommand>,
 ): void {
   switch (command.type) {
     case "ability": {
@@ -321,6 +341,10 @@ function validateSnapshot(value: BattleReplaySnapshotV1): void {
       if (command.shortType.length === 0) throw new Error("replay spirit type must not be empty");
       if (!Number.isSafeInteger(command.savedXp) || command.savedXp < 1) {
         throw new Error("invalid replay spirit XP");
+      }
+    } else if (command.type === "externalSilverCredit") {
+      if (!Number.isSafeInteger(command.amount) || command.amount < 1) {
+        throw new Error("invalid replay external silver credit");
       }
     }
   }

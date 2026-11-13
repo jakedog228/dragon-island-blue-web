@@ -164,6 +164,7 @@ import {
 import { enemyDefeatQuestEvents } from "./battleQuestEvents.js";
 import {
   createLocalBattleSession,
+  creditStoreHandoffSilverToBattleWallet,
   mirrorLocalCapturePurchaseToBattleWallet,
   settleLocalBattleWalletEvents,
 } from "./localBattleSession.js";
@@ -2153,11 +2154,14 @@ export class BattleNode {
     if (openStore === undefined) {
       throw new Error("BattleNode: capture insufficient funds requires a category-3 Store handoff");
     }
+    const silverBeforeStore = this.profile.snapshot().silver;
     await runInsufficientFundsStoreHandoff({
       openStore,
       presentCannotAfford: () => this.showCannotAffordPopup(),
       resume: () => {
         if (this.lifecycle.disposed) return;
+        // Silver exchanged in that Store belongs to the one shared wallet the battle spends from.
+        creditStoreHandoffSilverToBattleWallet(this.session, this.profile, silverBeforeStore);
         this.capturePopupKind = null;
         this.setPresentationState("awaitingPlayerChoice");
       },

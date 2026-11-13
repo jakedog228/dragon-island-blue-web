@@ -5,7 +5,7 @@ export * from "./pvp.js";
 export const GAME_PROTOCOL_VERSION = "game-protocol-v1" as const;
 export const PRESENTATION_EVENT_VERSION = "presentation-events-v1" as const;
 /** Immutable identity of the currently installed Official authority. */
-export const OFFICIAL_GAME_SIMULATION_VERSION = "official-game-v27" as const;
+export const OFFICIAL_GAME_SIMULATION_VERSION = "official-game-v28" as const;
 /** Historical Official authority retained only for explicit v11 parsing/migration. */
 export const OFFICIAL_GAME_V11_SIMULATION_VERSION = "official-game-v11" as const;
 /**
@@ -45,8 +45,13 @@ export const OFFICIAL_GAME_V24_SIMULATION_VERSION = "official-game-v24" as const
 export const OFFICIAL_GAME_V25_SIMULATION_VERSION = "official-game-v25" as const;
 /** Historical authority: automatic opening silver settlement. */
 export const OFFICIAL_GAME_V26_SIMULATION_VERSION = "official-game-v26" as const;
-/** Current authority: source Job construction and replay-preserving capture repair. */
-export const OFFICIAL_GAME_V27_SIMULATION_VERSION = OFFICIAL_GAME_SIMULATION_VERSION;
+/** Historical authority: source Job construction and replay-preserving capture repair. */
+export const OFFICIAL_GAME_V27_SIMULATION_VERSION = "official-game-v27" as const;
+/**
+ * Current authority: the Cannot Afford Store handoff (capture card, Save Me, Egg repeat) can buy a
+ * Currency-category Silver exchange, credited to the open battle's shared wallet, as offline.
+ */
+export const OFFICIAL_GAME_V28_SIMULATION_VERSION = OFFICIAL_GAME_SIMULATION_VERSION;
 
 /**
  * The wire vocabulary: every command type an envelope is *allowed to name*. Membership here is not
@@ -1170,15 +1175,39 @@ export type DecisionViewV1 = z.infer<typeof DecisionViewV1Schema>;
  * immutable server admission gate independent; parity tests prove this advisory rule agrees.
  * Every new decision must be classified here, and every new command is refused by default while
  * an existing exclusive decision is open. No intent is queued or replayed after it finishes. */
-export function continuationAllowsCommand(decision: DecisionViewV1, command: GameCommandV1): boolean {
+/**
+ * Store Currency-category Silver exchanges (`StoreNode` category 3; IAP Gold tiers are never
+ * purchasable). These are the only purchases the source Cannot Afford Store handoff can make.
+ * `@dib/official-game` tests pin this list to `SOURCE_STORE_SILVER_EXCHANGES`.
+ */
+export const CURRENCY_HANDOFF_STOCK_IDS: readonly string[] = Object.freeze(["silver-500", "silver-5000"]);
+
+/** Simulation-pinned admission extensions. Omitted options keep the historical rule. */
+export interface ContinuationAdmissionRules {
+  /** official-game-v28+: a pending Save Me or Egg repeat decision admits the Silver exchange its
+   * Cannot Afford Store handoff can buy, exactly where that handoff can open. */
+  readonly currencyHandoffExchanges?: boolean;
+}
+
+export function isCurrencyHandoffExchange(command: GameCommandV1): boolean {
+  return command.type === "store.purchase" && CURRENCY_HANDOFF_STOCK_IDS.includes(command.stockId);
+}
+
+export function continuationAllowsCommand(
+  decision: DecisionViewV1,
+  command: GameCommandV1,
+  rules: ContinuationAdmissionRules = {},
+): boolean {
+  const exchange = rules.currencyHandoffExchanges === true && isCurrencyHandoffExchange(command);
   switch (decision.type) {
     case "egg.awaitingSpin": return command.type === "egg.start";
     case "egg.spinning": return command.type === "egg.release";
     case "egg.awaitingPrizeResolution": return command.type === "egg.resolvePrize";
     case "egg.awaitingRepeatOrFinish":
       return command.type === "egg.finish" ||
-        (command.type === "egg.repeat" && decision.remainingRepeats === 1);
+        (decision.remainingRepeats === 1 && (command.type === "egg.repeat" || exchange));
     case "battle.defeatRecovery":
+      if (exchange) return decision.canSaveMe;
       return command.type === "battle.resolveDefeat" && command.battleId === decision.battleId &&
         (command.recovery === "return" || decision.canSaveMe);
     case "world.ready":
@@ -1426,6 +1455,11 @@ const battleReplayCommand = z.discriminatedUnion("type", [
     actorId: boundedId,
     shortType: boundedId,
     savedXp: positiveInteger,
+  }).strict(),
+  z.object({
+    type: z.literal("externalSilverCredit"),
+    actorId: boundedId,
+    amount: positiveInteger,
   }).strict(),
 ]);
 
@@ -2266,6 +2300,18 @@ export type OfficialGameProjectionBodyV27 = Omit<OfficialGameProjectionV27,
   "slotId" | "revision" | "updatedAt" | "logicPackId" | "simulationVersion" | "trustTier"
 > & { readonly __officialGameV27: true };
 
+/** v28 retains the v27 wire; battle replays may carry `externalSilverCredit` side entries. */
+const officialGameProjectionV28Shape = {
+  ...officialGameProjectionV27Shape,
+  simulationVersion: z.literal(OFFICIAL_GAME_V28_SIMULATION_VERSION),
+} as const;
+export const OfficialGameProjectionV28Schema = z.object(officialGameProjectionV28Shape)
+  .strict().superRefine(refineOfficialGameProjectionV24Shape);
+export type OfficialGameProjectionV28 = z.infer<typeof OfficialGameProjectionV28Schema>;
+export type OfficialGameProjectionBodyV28 = Omit<OfficialGameProjectionV28,
+  "slotId" | "revision" | "updatedAt" | "logicPackId" | "simulationVersion" | "trustTier"
+> & { readonly __officialGameV28: true };
+
 const eventBase = {
   seq: positiveInteger,
 };
@@ -2557,6 +2603,11 @@ export const OfficialGameCommandResultV27Schema = z.object({
   projection: OfficialGameProjectionV27Schema,
 }).strict().superRefine(validateCommandResultCursor);
 export type OfficialGameCommandResultV27 = z.infer<typeof OfficialGameCommandResultV27Schema>;
+export const OfficialGameCommandResultV28Schema = z.object({
+  ...gameCommandResultShape,
+  projection: OfficialGameProjectionV28Schema,
+}).strict().superRefine(validateCommandResultCursor);
+export type OfficialGameCommandResultV28 = z.infer<typeof OfficialGameCommandResultV28Schema>;
 
 export const GameErrorCodeV1Schema = z.enum([
   "AUTH_REQUIRED",

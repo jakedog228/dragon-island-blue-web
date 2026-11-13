@@ -43,6 +43,37 @@ describe("server-private battle replay snapshot", () => {
     expect(restoredB.decisionId).toBe(restoredA.decisionId);
   });
 
+  it("records a Store handoff wallet credit as a side entry that keeps the pending turn", () => {
+    const first = restoreBattleReplay(data, initial());
+    if (first.step.type !== "awaitingPlayer") throw new Error("fixture did not reach player");
+    const credit = { type: "externalSilverCredit", actorId: first.step.actorId, amount: 500 } as const;
+    const { seed: _seed, ...seedless } = initial();
+    const tape: BattleReplaySnapshotV1 = { ...seedless, randomDraws: [] };
+    const opened = restoreBattleReplay(data, tape, { randomSource: () => 0.5 });
+    if (opened.step.type !== "awaitingPlayer") throw new Error("tape fixture did not reach player");
+    const opening: BattleReplaySnapshotV1 = { ...tape, randomDraws: opened.randomDraws! };
+    const advanced = advanceBattleReplay(data, opening, { ...credit, actorId: opened.step.actorId }, () => {
+      throw new Error("a wallet credit must not draw");
+    });
+    expect(advanced.committedDraws).toEqual([]);
+    expect(advanced.restored.step).toMatchObject({ type: "awaitingPlayer", actorId: opened.step.actorId });
+    expect(advanced.restored.session.silver).toBe(1_500);
+    expect(advanced.restored.decisionId).not.toBe(opened.decisionId);
+    expect(advanced.restored.events).toEqual(opened.events);
+    // A fresh restore of the committed transcript reaches the same wallet and decision.
+    const restored = restoreBattleReplay(data, JSON.parse(JSON.stringify(advanced.snapshot)) as BattleReplaySnapshotV1);
+    expect(restored.session.silver).toBe(1_500);
+    expect(restored.decisionId).toBe(advanced.restored.decisionId);
+    // The credited silver is spendable by a later capture-card debit at the same position.
+    const capture = appendBattleReplayCommand(advanced.snapshot, {
+      type: "capture", actorId: opened.step.actorId, targetId: restored.session.targetableIdsOf(1)[0]!,
+      cardLevel: 2, partyLevel: 8, externalSilverDebit: 1_250,
+    });
+    expect(restoreBattleReplay(data, capture, { randomSource: () => 0.5 }).session.silver).toBe(250);
+    expect(() => restoreBattleReplay(data, appendBattleReplayCommand(opening, { ...credit, amount: 0 })))
+      .toThrow("invalid replay external silver credit");
+  });
+
   it("rejects a transcript action for a stale actor", () => {
     const first = restoreBattleReplay(data, initial());
     expect(() => restoreBattleReplay(data, appendBattleReplayCommand(initial(), {

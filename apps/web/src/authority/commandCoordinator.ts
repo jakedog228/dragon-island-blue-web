@@ -1,5 +1,6 @@
 import {
   GAME_PROTOCOL_VERSION,
+  OFFICIAL_GAME_V28_SIMULATION_VERSION,
   continuationAllowsCommand,
   type GameCommandEnvelopeV1,
   type GameCommandResultV1,
@@ -145,7 +146,11 @@ export class CommandCoordinator {
       }
     }
     const decision = this.currentProjection.decision;
-    if (!continuationAllowsCommand(decision, command)) {
+    // v28 admits the Cannot Afford Store handoff's Silver exchange during Save Me / Egg repeat;
+    // the server applies the identical `assertOfficialGameV12CommandAdmitted` rule.
+    const currencyHandoffExchanges =
+      this.currentProjection.simulationVersion === OFFICIAL_GAME_V28_SIMULATION_VERSION;
+    if (!continuationAllowsCommand(decision, command, { currencyHandoffExchanges })) {
       throw new CommandContinuationRequiredError(command.type, decision);
     }
     const envelope: GameCommandEnvelopeV1 = {
@@ -252,6 +257,34 @@ export class CommandCoordinator {
 
 export function isCommandReconciliation(error: unknown): boolean {
   return error instanceof CommandRecoveredBeforeNewIntentError || error instanceof CommandStateResyncedError;
+}
+
+/**
+ * Typed refusals whose submitting owner presents the source continuation itself. The authority
+ * rejects these before any mutation, so the live scene stays valid. Its owner shows the source
+ * Cannot Afford/Store handoff (`BattleNode` capture chooser, `createOfficialDefeatRecoveryAdapter`
+ * Save Me, `eggHatchSession` repeat spin) and then waits for the player's next choice. Routing them
+ * through the generic "server rejected" restore made an unaffordable capture card look like a
+ * server fault.
+ */
+const OWNER_HANDLED_REFUSALS: Readonly<Record<string, ReadonlySet<string>>> = {
+  "battle.attemptCapture": new Set(["INSUFFICIENT_FUNDS"]),
+  "battle.resolveDefeat": new Set(["INSUFFICIENT_FUNDS"]),
+  "egg.repeat": new Set(["INSUFFICIENT_FUNDS"]),
+};
+
+/**
+ * Whether a failed Battle/Egg command ended its presentation coroutine, so the shell must hold
+ * the scene, acknowledge, and rebuild from the committed projection.
+ */
+export function rejectionRequiresSceneRecovery(
+  command: GameCommandV1,
+  error: unknown,
+): error is RemoteGameAuthorityError | CommandContinuationRequiredError {
+  if (error instanceof CommandContinuationRequiredError) return true;
+  if (!(error instanceof RemoteGameAuthorityError) || error.retryable) return false;
+  if (!command.type.startsWith("battle.") && !command.type.startsWith("egg.")) return false;
+  return OWNER_HANDLED_REFUSALS[command.type]?.has(error.code) !== true;
 }
 
 function isRetryableTransportFailure(error: unknown): boolean {

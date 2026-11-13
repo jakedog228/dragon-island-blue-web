@@ -7,6 +7,7 @@ import {
   OFFICIAL_GAME_V25_SIMULATION_VERSION,
   OFFICIAL_GAME_V26_SIMULATION_VERSION,
   OFFICIAL_GAME_V27_SIMULATION_VERSION,
+  OFFICIAL_GAME_V28_SIMULATION_VERSION,
 } from "@dib/game-protocol";
 
 /**
@@ -63,7 +64,8 @@ export async function runOfficialTournamentSaveMeReconnect(options: {
       options.simulationVersion !== OFFICIAL_GAME_V24_SIMULATION_VERSION &&
       options.simulationVersion !== OFFICIAL_GAME_V25_SIMULATION_VERSION &&
       options.simulationVersion !== OFFICIAL_GAME_V26_SIMULATION_VERSION &&
-      options.simulationVersion !== OFFICIAL_GAME_V27_SIMULATION_VERSION
+      options.simulationVersion !== OFFICIAL_GAME_V27_SIMULATION_VERSION &&
+      options.simulationVersion !== OFFICIAL_GAME_V28_SIMULATION_VERSION
     ) ||
     sceneKind !== "tournament"
   ) {

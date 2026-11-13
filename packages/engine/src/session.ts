@@ -181,6 +181,10 @@ export class BattleSession {
     this.core.applyExternalSilverDebit(amount);
   }
 
+  applyExternalSilverCredit(amount: number): void {
+    this.core.applyExternalSilverCredit(amount);
+  }
+
   maxHpOf(id: string): number {
     return this.core.maxHpOf(id);
   }
