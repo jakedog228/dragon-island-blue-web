@@ -1386,7 +1386,7 @@ export class BattleNode {
     slot?: string,
     opts?: { skipSourceEffects?: boolean },
   ): Promise<void> {
-    if (this.authority === undefined) settleLocalBattleWalletEvents(this.profile, events);
+    settleLocalBattleWalletEvents(this.profile, events);
     const turnOrderEntries = this.turnOrder.liveEntryState;
     const turnOrderIdsAtTurnStart = new Set(turnOrderEntries.map((entry) => entry.id));
     this.turnOrderAtTurnStart = {
