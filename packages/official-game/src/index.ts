@@ -12397,13 +12397,16 @@ function sortJsonValue(value: unknown): unknown {
   return value;
 }
 
-function classifyDomainError(error: unknown): GameServiceError {
+export function classifyDomainError(error: unknown): GameServiceError {
   const message = error instanceof Error ? error.message : String(error);
   if (/unknown instanceId|unknown .*type|not found|has no POI/i.test(message)) {
     return new GameServiceError("ENTITY_NOT_FOUND", message);
   }
   if (/target/i.test(message)) return new GameServiceError("INVALID_TARGET", message);
-  if (/silver|gold|afford|fund/i.test(message)) {
+  // Whole words only. A bare /silver|gold/ also matched identifiers such as `GoldDragon`,
+  // `GoldLion` or `applyExternalSilverDebit`, so an unrelated fault naming one of them was reported
+  // as INSUFFICIENT_FUNDS and the browser presented a Cannot Afford flow for it.
+  if (/\b(?:silver|gold)\b|afford|insufficient|\bfunds?\b/i.test(message)) {
     return new GameServiceError("INSUFFICIENT_FUNDS", message);
   }
   return new GameServiceError("ACTION_NOT_ALLOWED", message);
